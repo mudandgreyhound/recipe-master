@@ -198,6 +198,9 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
 .edit-tbl tfoot .cell{border:1px dashed var(--line);background:#fff}
 .edit-tbl .uc .code{font-size:10px;line-height:1}
 #saveState{color:var(--ok);font-size:12px}
+.edit-tbl .px{cursor:pointer;border-radius:6px}
+.edit-tbl .px:hover{background:var(--gold-soft);box-shadow:inset 0 0 0 1px var(--gold)}
+.edit-tbl .price2{color:var(--gold);font-size:10.5px;line-height:1.2}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -646,7 +649,10 @@ const ENT = {
       {k:'stock_uom',h:'หน่วยเก็บ',cls:'num'},
       {k:'is_yield_managed',h:'Yield',c:true,raw:true,
         fmt:v=>v?'<span class="pill ok">คุม</span>':'<span class="pill mute">—</span>'},
-      {k:'unit_cost',h:'ต้นทุน/หน่วย',r:true,cost:true,cls:'num',raw:true,
+      {h:'ราคาซื้อ',r:true,cost:true,cls:'num',raw:true,
+        get:r=>r.purchase_price==null?'—'
+          :`${nf(r.purchase_price,2)}<span class="code">/${esc(r.price_uom||'')}</span>`},
+      {k:'unit_cost',h:'ต้นทุน/หน่วยเก็บ',r:true,cost:true,cls:'num',raw:true,
         fmt:v=>v==null?'<span class="pill alert">ไม่มีราคา</span>':nf(v,4)},
       {k:'is_active',h:'ใช้งาน',c:true,raw:true,
         fmt:v=>v?'<span class="pill ok">ใช้งาน</span>':'<span class="pill mute">ปิด</span>'}
@@ -916,28 +922,53 @@ async function pgRawmat(){
   const bar=$('#view .filterbar');
   if(bar && has('master.item.edit')){
     const b=document.createElement('button');
-    b.className='btn sm'; b.textContent='ตั้งต้นทุน';
+    b.className='btn sm'; b.textContent='ตั้งราคาซื้อ';
     b.onclick=async()=>{
+      await allItems();
       openForm({
-        title:'ตั้งต้นทุนวัตถุดิบ',
-        note:'ต้นทุนต่อ 1 หน่วยเก็บ — ค่าเดิมจะถูกปิดช่วงให้อัตโนมัติ ต้นทุนย้อนหลังไม่เปลี่ยน',
-        fields:[
-          {k:'item_id',label:'วัตถุดิบ',type:'select',req:true,numeric:true,full:true,opts:await itemOptions()},
-          {k:'unit_cost',label:'ต้นทุนต่อหน่วยเก็บ',type:'number',req:true,ph:'180'},
-          {k:'eff_from',label:'มีผลตั้งแต่',type:'date',req:true,def:today()},
-          {k:'cost_source',label:'ที่มา',type:'select',opts:[
-            {v:'MANUAL',t:'กรอกเอง'},{v:'PURCHASE',t:'ราคาซื้อล่าสุด'},
-            {v:'AX',t:'จาก Dynamics AX'},{v:'AVG',t:'เฉลี่ย'}],def:'MANUAL'}
-        ],
-        onSave:async(p)=>{
-          await rpc('fn_set_item_cost',{p_item_id:p.item_id,p_unit_cost:p.unit_cost,
-            p_eff_from:p.eff_from,p_source:p.cost_source||'MANUAL'});
-          pgRawmat();
-        }
+        title:'เลือกวัตถุดิบที่จะตั้งราคา',
+        fields:[{k:'item_id',label:'วัตถุดิบ',type:'select',req:true,numeric:true,full:true,
+                 opts:await itemOptions()}],
+        onSave:async p=>{ setTimeout(()=>priceForm(p.item_id,()=>pgRawmat()),150); }
       });
     };
     bar.insertBefore(b, bar.querySelector('[data-add]'));
   }
+}
+
+/* ---------- ฟอร์มตั้งราคาซื้อ ---------- */
+async function priceForm(itemId, onDone){
+  await allItems(); await allConvs();
+  const it=(ITEMS||[]).find(i=>i.id===itemId);
+  if(!it){ toast('ไม่พบวัตถุดิบ',true); return; }
+  const cur=await one('v_item_price',{eq:{item_id:itemId}});
+  const uoms=uomsFor(itemId);
+  openForm({
+    title:`ตั้งราคาซื้อ — ${it.item_name_th}`,
+    note:'กรอกราคาตามที่ซื้อจริง เช่น ต่อลัง ต่อแพ็ค ต่อขวด ระบบจะหารด้วย ConvFact เป็นต้นทุนต่อหน่วยเก็บให้เอง',
+    row:{purchase_price:cur?.purchase_price ?? '',
+         purchase_uom_id:cur?.cost_id ? undefined : it.stock_uom_id},
+    fields:[
+      {k:'purchase_price',label:'ราคาที่ซื้อ (บาท)',type:'number',req:true,ph:'160'},
+      {k:'purchase_uom_id',label:'ต่อ 1 หน่วย',type:'select',req:true,numeric:true,mono:true,
+        opts:uoms.map(u=>({v:u.id,t:`${u.uom_code} — ${u.uom_name_th}`})),
+        def:it.stock_uom_id,
+        hint:'ถ้าหน่วยนี้ไม่ใช่หน่วยเก็บ ต้องมี ConvFact กำหนดไว้ก่อน'},
+      {k:'eff_from',label:'มีผลตั้งแต่',type:'date',req:true,def:today(),
+        hint:'ราคาเดิมจะถูกปิดช่วงให้ ต้นทุนย้อนหลังไม่เปลี่ยน'},
+      {k:'cost_source',label:'ที่มา',type:'select',opts:[
+        {v:'MANUAL',t:'กรอกเอง'},{v:'PURCHASE',t:'ราคาซื้อล่าสุด'},
+        {v:'AX',t:'จาก Dynamics AX'},{v:'AVG',t:'เฉลี่ย'}],def:'MANUAL'}
+    ],
+    onSave:async p=>{
+      const unit=await rpc('fn_set_item_price',{
+        p_item_id:itemId, p_purchase_price:p.purchase_price,
+        p_purchase_uom_id:p.purchase_uom_id, p_eff_from:p.eff_from,
+        p_source:p.cost_source||'MANUAL'});
+      toast('ต้นทุนต่อหน่วยเก็บ = '+nf(unit,4));
+      if(onDone) onDone();
+    }
+  });
 }
 
 /* ---------- WIP recipes ---------- */
@@ -1015,6 +1046,15 @@ function uomsFor(itemId){
 const optList=(arr,sel,val,txt)=>arr.map(o=>
   `<option value="${o[val]}" ${String(o[val])===String(sel)?'selected':''}>${esc(o[txt])}</option>`).join('');
 
+/* เซลล์ต้นทุน: บรรทัดบน = ต้นทุนต่อหน่วยเก็บ, บรรทัดล่าง = ราคาที่ซื้อจริง */
+function ucCell(l){
+  if(l.comp_unit_cost==null||Number(l.comp_unit_cost)===0)
+    return '<span class="pill alert">ไม่มีราคา</span>';
+  const showPrice = l.comp_price!=null && l.comp_price_uom && l.comp_price_uom!==l.comp_stock_uom;
+  return `${nf(l.comp_unit_cost,4)}<span class="code">/${esc(l.comp_stock_uom)}</span>`
+    + (showPrice?`<div class="code price2">${nf(l.comp_price,2)}/${esc(l.comp_price_uom)}</div>`:'');
+}
+
 /* ============================================================
    ตารางส่วนผสมแบบแก้ไขในที่ — ใช้ร่วมกันทั้ง WIP และ PLU
    ============================================================ */
@@ -1049,7 +1089,7 @@ async function lineTable(kind, recipeId, host, onTotals){
       <td class="r num strong ap">${nf(l.qty_ap,3)}</td>
       <td class="bar">${epap(l.yield_pct_used)}</td>
       <td class="c"><input type="checkbox" data-f="is_optional" ${l.is_optional?'checked':''} ${canE?'':'disabled'}></td>
-      <td class="r num cost-col uc">${nf(l.comp_unit_cost,4)}<div class="code">/${esc(l.comp_stock_uom)}</div></td>
+      <td class="r num cost-col uc px" title="คลิกเพื่อแก้ราคาซื้อ">${ucCell(l)}</td>
       <td class="r num strong cost-col lc">${nf(l.line_cost,4)}</td>
       <td class="r"><button class="btn sm danger" data-del ${canE?'':'disabled'}>✕</button></td>
     </tr>`;
@@ -1092,6 +1132,13 @@ async function lineTable(kind, recipeId, host, onTotals){
     tr.querySelector('.bar').innerHTML=epap(y);
   };
 
+  const ucCellBind=tr=>{
+    const c=tr.querySelector('.px');
+    if(c) c.onclick=()=>priceForm(+tr.dataset.item, async()=>{
+      ITEMS=null; await refreshAll();
+    });
+  };
+
   const refreshRow=async tr=>{
     const l=await one(vw,{eq:{id:+tr.dataset.id}});
     if(!l) return;
@@ -1100,7 +1147,7 @@ async function lineTable(kind, recipeId, host, onTotals){
     tr.dataset.opt  = l.is_optional?1:0;
     tr.querySelector('.ap').textContent=nf(l.qty_ap,3);
     tr.querySelector('.bar').innerHTML=epap(l.yield_pct_used);
-    tr.querySelector('.uc').innerHTML=`${nf(l.comp_unit_cost,4)}<div class="code">/${esc(l.comp_stock_uom)}</div>`;
+    tr.querySelector('.uc').innerHTML=ucCell(l);
     tr.querySelector('.lc').textContent=nf(l.line_cost,4);
     tr.querySelector('[data-f="yield_override"]').placeholder=Number(l.yield_pct_used).toFixed(2);
     totals();
@@ -1121,7 +1168,12 @@ async function lineTable(kind, recipeId, host, onTotals){
     finally{ el.classList.remove('saving'); }
   };
 
+  const refreshAll=async()=>{
+    for(const tr of [...body.querySelectorAll('tr')]) await refreshRow(tr);
+  };
+
   const bindRow=tr=>{
+    ucCellBind(tr);
     tr.querySelectorAll('[data-f]').forEach(el=>{
       el.onchange=()=>saveCell(tr,el);
       if(el.tagName==='INPUT'&&el.type!=='checkbox') el.oninput=()=>liveAP(tr);
