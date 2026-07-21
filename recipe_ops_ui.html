@@ -181,6 +181,23 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
 .tree .tnode{display:flex;gap:8px;padding:5px 0;border-bottom:1px dashed var(--line-2)}
 .tree .tw{color:var(--muted);white-space:pre}
 .tree .tq{margin-left:auto}
+
+/* ---- inline edit table ---- */
+.edit-tbl td{padding:6px 8px}
+.edit-tbl .cell{width:100%;border:1px solid transparent;border-radius:6px;padding:5px 7px;
+  font-family:inherit;font-size:13px;background:transparent;outline:none;color:var(--text)}
+.edit-tbl .cell:hover:not(:disabled){border-color:var(--line);background:#fff}
+.edit-tbl .cell:focus{border-color:var(--gold);background:#fff;box-shadow:0 0 0 3px var(--gold-soft)}
+.edit-tbl .cell:disabled{color:var(--muted)}
+.edit-tbl .cell.num{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+.edit-tbl .cell.ta-r{text-align:right}
+.edit-tbl .cell.y::placeholder{color:var(--gold);opacity:.75}
+.edit-tbl .cell.saving{border-color:var(--gold);background:var(--gold-soft)}
+.edit-tbl input[type=checkbox]{width:15px;height:15px;accent-color:var(--gold)}
+.edit-tbl tfoot .addrow td{background:#FBFCFB;border-top:1px solid var(--line)}
+.edit-tbl tfoot .cell{border:1px dashed var(--line);background:#fff}
+.edit-tbl .uc .code{font-size:10px;line-height:1}
+#saveState{color:var(--ok);font-size:12px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -241,7 +258,7 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
    ========================================================================== */
 const CONFIG = {
   url : 'https://xhcaaypytzbpltubmutq.supabase.co',
-  anon: 'sb_publishable_jz5v8u_LAjpMpD47yAPFHg_qmULqX_l'
+  anon: 'PASTE_ANON_KEY_HERE'
 };
 
 const sb = window.supabase.createClient(CONFIG.url, CONFIG.anon);
@@ -975,96 +992,340 @@ async function pgWip(){
   };
 }
 
+/* ---------- ตัวช่วยสำหรับหน้าสูตร ---------- */
+let ITEMS = null, CONVS = null;
+async function allItems(){
+  if(!ITEMS) ITEMS = await sel('rawmat_item',
+    {select:'id,item_code,item_name_th,item_type,stock_uom_id,is_active,is_yield_managed',order:'item_code'});
+  return ITEMS.filter(i=>i.is_active);
+}
+async function allConvs(){
+  if(!CONVS) CONVS = await sel('unit_conv_tb',{select:'item_id,from_uom_id,to_uom_id,is_active'});
+  return CONVS;
+}
+/* หน่วยที่ใช้กับวัตถุดิบตัวนี้ได้ — มิติเดียวกัน หรือมี ConvFact กำหนดไว้ */
+function uomsFor(itemId){
+  const it=(ITEMS||[]).find(i=>i.id===itemId);
+  if(!it) return LOOK.uom;
+  const su=LOOK.uom.find(u=>u.id===it.stock_uom_id);
+  const extra=new Set((CONVS||[]).filter(c=>c.item_id===itemId&&c.is_active)
+    .flatMap(c=>[c.from_uom_id,c.to_uom_id]));
+  return LOOK.uom.filter(u=>u.is_active&&(u.dimension===su?.dimension||extra.has(u.id)));
+}
+const optList=(arr,sel,val,txt)=>arr.map(o=>
+  `<option value="${o[val]}" ${String(o[val])===String(sel)?'selected':''}>${esc(o[txt])}</option>`).join('');
+
+/* ============================================================
+   ตารางส่วนผสมแบบแก้ไขในที่ — ใช้ร่วมกันทั้ง WIP และ PLU
+   ============================================================ */
+async function lineTable(kind, recipeId, host, onTotals){
+  const vw    = kind==='WIP' ? 'v_wip_recipe_line' : 'v_pos_recipe_line';
+  const table = kind==='WIP' ? 'wip_recipe_tb'     : 'pos_recipes_tb';
+  const canE  = has(kind==='WIP' ? 'recipe.wip.edit' : 'recipe.pos.edit');
+
+  await allItems(); await allConvs();
+  let lines = await sel(vw,{eq:{recipe_id:recipeId},order:'line_no'});
+
+  const rowHtml = l=>{
+    const uoms=uomsFor(l.comp_item_id);
+    const auto = l.yield_override==null ? l.yield_pct_used : null;
+    return `<tr data-id="${l.id}" data-item="${l.comp_item_id}"
+                data-auto="${auto ?? l.yield_pct_used}" data-cost="${l.line_cost||0}"
+                data-opt="${l.is_optional?1:0}">
+      <td class="code">${l.line_no}</td>
+      <td><div class="strong">${esc(l.comp_name)}</div>
+          <div class="code">${esc(l.comp_code)}${l.comp_type==='WIP'?' · WIP':''}</div></td>
+      <td><select class="cell" data-f="prep_code_id" ${canE?'':'disabled'}>
+            <option value="">— ตามค่าเริ่มต้น —</option>
+            ${optList(LOOK.prep,l.prep_code_id,'id','prep_code')}
+          </select></td>
+      <td class="r"><input class="cell num ta-r" data-f="qty_ep" value="${l.qty_ep}" ${canE?'':'disabled'}></td>
+      <td><select class="cell" data-f="uom_id" ${canE?'':'disabled'}>
+            ${optList(uoms,l.uom_id,'id','uom_code')}
+          </select></td>
+      <td class="r"><input class="cell num ta-r y" data-f="yield_override"
+            value="${l.yield_override ?? ''}" placeholder="${Number(l.yield_pct_used).toFixed(2)}"
+            title="เว้นว่าง = ใช้ค่าจาก Yield Master" ${canE?'':'disabled'}></td>
+      <td class="r num strong ap">${nf(l.qty_ap,3)}</td>
+      <td class="bar">${epap(l.yield_pct_used)}</td>
+      <td class="c"><input type="checkbox" data-f="is_optional" ${l.is_optional?'checked':''} ${canE?'':'disabled'}></td>
+      <td class="r num cost-col uc">${nf(l.comp_unit_cost,4)}<div class="code">/${esc(l.comp_stock_uom)}</div></td>
+      <td class="r num strong cost-col lc">${nf(l.line_cost,4)}</td>
+      <td class="r"><button class="btn sm danger" data-del ${canE?'':'disabled'}>✕</button></td>
+    </tr>`;
+  };
+
+  host.innerHTML=`
+    <table class="edit-tbl"><thead><tr>
+      <th style="width:34px">#</th><th>วัตถุดิบ</th><th style="width:170px">วิธีเตรียม</th>
+      <th class="r" style="width:96px">EP</th><th style="width:92px">หน่วย</th>
+      <th class="r" style="width:82px">Yield %</th><th class="r" style="width:96px">AP (เบิก)</th>
+      <th style="width:120px">สูญเสีย</th><th class="c" style="width:52px">เสริม</th>
+      <th class="r cost-col" style="width:104px">ต้นทุน/หน่วย</th>
+      <th class="r cost-col" style="width:96px">รวม</th><th style="width:40px"></th>
+    </tr></thead>
+    <tbody id="lnBody">${lines.map(rowHtml).join('')}</tbody>
+    <tfoot><tr class="addrow">
+      <td class="code">+</td>
+      <td colspan="4"><input class="cell" id="newItem" list="dlItems"
+            placeholder="พิมพ์รหัสหรือชื่อวัตถุดิบ แล้วกด Enter" ${canE?'':'disabled'}></td>
+      <td colspan="7" class="code" style="color:var(--muted)">เลือกแล้วระบบเพิ่มบรรทัดให้ทันที</td>
+    </tr></tfoot></table>
+    <datalist id="dlItems">${(ITEMS||[]).filter(i=>i.is_active)
+      .map(i=>`<option value="${esc(i.item_code)} — ${esc(i.item_name_th)}">`).join('')}</datalist>`;
+
+  const body=host.querySelector('#lnBody');
+
+  const totals=()=>{
+    let t=0;
+    body.querySelectorAll('tr').forEach(tr=>{
+      if(tr.dataset.opt!=='1') t+=Number(tr.dataset.cost||0);
+    });
+    onTotals(t, body.querySelectorAll('tr').length);
+  };
+
+  const liveAP=tr=>{
+    const q=parseFloat(tr.querySelector('[data-f="qty_ep"]').value)||0;
+    const ov=parseFloat(tr.querySelector('[data-f="yield_override"]').value);
+    const y=ov>0?ov:Number(tr.dataset.auto)||100;
+    tr.querySelector('.ap').textContent=nf(q*100/y,3);
+    tr.querySelector('.bar').innerHTML=epap(y);
+  };
+
+  const refreshRow=async tr=>{
+    const l=await one(vw,{eq:{id:+tr.dataset.id}});
+    if(!l) return;
+    tr.dataset.auto = l.yield_override==null ? l.yield_pct_used : tr.dataset.auto;
+    tr.dataset.cost = l.line_cost||0;
+    tr.dataset.opt  = l.is_optional?1:0;
+    tr.querySelector('.ap').textContent=nf(l.qty_ap,3);
+    tr.querySelector('.bar').innerHTML=epap(l.yield_pct_used);
+    tr.querySelector('.uc').innerHTML=`${nf(l.comp_unit_cost,4)}<div class="code">/${esc(l.comp_stock_uom)}</div>`;
+    tr.querySelector('.lc').textContent=nf(l.line_cost,4);
+    tr.querySelector('[data-f="yield_override"]').placeholder=Number(l.yield_pct_used).toFixed(2);
+    totals();
+  };
+
+  const saveCell=async(tr,el)=>{
+    const f=el.dataset.f;
+    let v = el.type==='checkbox' ? el.checked
+          : el.value.trim()==='' ? null : el.value.trim();
+    if(v!=null && el.type!=='checkbox' && (f==='qty_ep'||f==='yield_override')){
+      v=Number(String(v).replace(/,/g,''));
+      if(!isFinite(v)||v<=0){ toast('ต้องเป็นตัวเลขมากกว่า 0',true); return refreshRow(tr); }
+    }
+    if(f==='uom_id'||f==='prep_code_id') v = v==null?null:Number(v);
+    el.classList.add('saving');
+    try{ await upd(table,+tr.dataset.id,{[f]:v}); await refreshRow(tr); }
+    catch(e){ toast(pgMsg(e),true); await refreshRow(tr); }
+    finally{ el.classList.remove('saving'); }
+  };
+
+  const bindRow=tr=>{
+    tr.querySelectorAll('[data-f]').forEach(el=>{
+      el.onchange=()=>saveCell(tr,el);
+      if(el.tagName==='INPUT'&&el.type!=='checkbox') el.oninput=()=>liveAP(tr);
+    });
+    tr.querySelector('[data-del]').onclick=()=>confirmDel(
+      `ลบ <b>${esc(tr.querySelector('.strong').textContent)}</b> ออกจากสูตร`,
+      async()=>{ await del(table,+tr.dataset.id); tr.remove(); totals(); });
+  };
+  body.querySelectorAll('tr').forEach(bindRow);
+
+  const newInp=host.querySelector('#newItem');
+  if(newInp) newInp.onchange=async()=>{
+    const v=newInp.value.trim(); if(!v) return;
+    const code=v.split('—')[0].trim().toUpperCase();
+    const it=(ITEMS||[]).find(i=>i.item_code===code)
+      || (ITEMS||[]).find(i=>`${i.item_code} — ${i.item_name_th}`===v);
+    if(!it){ toast('ไม่พบวัตถุดิบนี้ เลือกจากรายการที่ขึ้นมา',true); return; }
+    try{
+      const n=await rpc('fn_next_line_no',{p_kind:kind,p_recipe_id:recipeId});
+      const row=await ins(table,{recipe_id:recipeId,line_no:n,comp_item_id:it.id,
+        qty_ep:1,uom_id:it.stock_uom_id});
+      const l=await one(vw,{eq:{id:row.id}});
+      body.insertAdjacentHTML('beforeend',rowHtml(l));
+      const tr=body.lastElementChild; bindRow(tr); totals();
+      newInp.value='';
+      const q=tr.querySelector('[data-f="qty_ep"]'); q.focus(); q.select();
+    }catch(e){ toast(pgMsg(e),true); }
+  };
+
+  totals();
+  return lines.length;
+}
+
+/* ---------- WIP detail ---------- */
 async function pgWipDetail(id){
   view('<div class="spin">กำลังโหลด…</div>');
   const hd=await one('v_wip_recipe_list',{eq:{recipe_id:id}});
   if(!hd){ view('<div class="empty"><div class="big">ไม่พบสูตรนี้</div>อาจถูกลบไปแล้ว</div>'); return; }
-  const lines=await sel('v_wip_recipe_line',{eq:{recipe_id:id},order:'line_no'});
   const canE=has('recipe.wip.edit'), canA=has('recipe.wip.approve');
-
-  const total=lines.filter(l=>!l.is_optional)
-    .reduce((a,l)=>a+Number(l.line_cost||0),0);
-  const out=Number(hd.batch_output_qty)||0;
 
   view(`
   <div class="btn-row" style="margin-bottom:14px">
     <button class="btn sm" onclick="location.hash='#/wip'">← กลับรายการ</button>
     <div class="grow"></div>
-    <button class="btn sm" id="edHd" ${canE?'':'disabled'}>แก้หัวสูตร</button>
+    <span class="code" id="saveState"></span>
     <button class="btn sm" id="act" ${canA&&hd.status!=='ACTIVE'?'':'disabled'}>อนุมัติใช้งาน</button>
-    <button class="btn gold sm" id="addLn" ${canE?'':'disabled'}>+ เพิ่มวัตถุดิบ</button>
   </div>
 
-  <div class="grid g2" style="margin-bottom:14px">
-    <div class="card"><div class="card-b"><div class="kvrow">
+  <div class="card" style="margin-bottom:14px"><div class="card-b">
+    <div style="display:flex;align-items:flex-end;gap:22px;flex-wrap:wrap">
       <div class="kv"><span class="k">รหัส</span><span class="v num">${esc(hd.item_code)}</span></div>
-      <div class="kv"><span class="k">ชื่อ</span><span class="v">${esc(hd.item_name_th)}</span></div>
-      <div class="kv"><span class="k">เวอร์ชัน</span><span class="v num">v${hd.version}</span></div>
+      <div class="kv" style="min-width:200px"><span class="k">ชื่อ</span>
+        <span class="v">${esc(hd.item_name_th)}</span></div>
       <div class="kv"><span class="k">สถานะ</span><span class="v">${statusPill(hd.status)}</span></div>
-    </div></div></div>
-    <div class="card"><div class="card-b">
-      <div style="display:flex;align-items:center;gap:20px">
-        <div class="kv"><span class="k">เข้าหม้อ</span>
-          <span class="v num">${nf(hd.batch_input_qty,3)} ${esc(hd.batch_uom||'')}</span></div>
-        <div style="font-size:20px;color:var(--muted)">→</div>
-        <div class="kv"><span class="k">ชั่งได้จริง</span>
-          <span class="v num">${nf(hd.batch_output_qty,3)} ${esc(hd.batch_uom||'')}</span></div>
-        <div style="margin-left:auto;text-align:right">
-          <div class="k" style="font-size:10.5px;color:var(--muted);font-family:var(--f-mono)">COOK YIELD</div>
-          <div class="num" style="font-size:26px;font-weight:600;color:${hd.cook_yield_pct==null?'var(--muted)':hd.cook_yield_pct<80?'var(--warn)':'var(--ok)'}">
-            ${hd.cook_yield_pct==null?'—':Number(hd.cook_yield_pct).toFixed(2)+'%'}</div>
-        </div>
+
+      <div class="kv"><span class="k">น้ำหนักเข้าหม้อ</span>
+        <input class="inp mono" id="hIn" value="${hd.batch_input_qty ?? ''}"
+               style="width:100px" ${canE?'':'disabled'}></div>
+      <div style="font-size:20px;color:var(--muted);padding-bottom:6px">→</div>
+      <div class="kv"><span class="k">ชั่งได้จริงหลังปรุง</span>
+        <input class="inp mono" id="hOut" value="${hd.batch_output_qty ?? ''}"
+               style="width:100px" ${canE?'':'disabled'}></div>
+      <div class="kv"><span class="k">หน่วย</span>
+        <select class="inp mono" id="hUom" style="width:96px" ${canE?'':'disabled'}>
+          ${optList(LOOK.uom.filter(u=>u.is_active),hd.batch_uom_id||0,'id','uom_code')}
+        </select></div>
+      <div class="kv"><span class="k">อายุเก็บ (ชม.)</span>
+        <input class="inp mono" id="hShelf" value="${hd.shelf_life_hr ?? ''}"
+               style="width:80px" ${canE?'':'disabled'}></div>
+
+      <div style="margin-left:auto;text-align:right">
+        <div class="k" style="font-size:10.5px;color:var(--muted);font-family:var(--f-mono)">COOK YIELD</div>
+        <div class="num" id="cookY" style="font-size:26px;font-weight:600">—</div>
       </div>
-    </div></div>
-  </div>
+    </div>
+    <div class="hint" style="margin-top:10px">ระบบคำนวณ Cook Yield จากน้ำหนักจริง ไม่ต้องกรอกเปอร์เซ็นต์เอง · ทุกช่องบันทึกอัตโนมัติเมื่อออกจากช่อง</div>
+  </div></div>
 
   <div class="card">
-    <div class="card-h"><h3>วัตถุดิบในสูตร</h3><span class="sub">กรอก EP ระบบคำนวณ AP ให้</span></div>
-    ${tbl([
-      {k:'line_no',h:'#',cls:'code'},
-      {h:'วัตถุดิบ',raw:true,get:l=>`<div class="strong">${esc(l.comp_name)}</div><div class="code">${esc(l.comp_code)}</div>`},
-      {k:'prep_code',h:'วิธีเตรียม',raw:true,fmt:v=>v?`<span class="pill mute mono">${esc(v)}</span>`:'—'},
-      {h:'EP',r:true,cls:'num',get:l=>`${nf(l.qty_ep,3)} ${l.uom_code}`},
-      {k:'yield_pct_used',h:'Yield',r:true,raw:true,fmt:yPill},
-      {k:'qty_ap',h:'AP (เบิก)',r:true,cls:'num strong',fmt:v=>nf(v,3)},
-      {h:'สัดส่วนสูญเสีย',raw:true,get:l=>epap(l.yield_pct_used)},
-      {k:'comp_unit_cost',h:'ต้นทุน/หน่วย',r:true,cost:true,cls:'num',fmt:v=>nf(v,4)},
-      {k:'line_cost',h:'รวม',r:true,cost:true,cls:'num strong',fmt:v=>nf(v,4)}
-    ], lines, {emptyTitle:'ยังไม่มีวัตถุดิบในสูตร',emptySub:'กด “เพิ่มวัตถุดิบ” เพื่อเริ่ม',
-      actions:l=>`<button class="btn sm" data-ed="${l.id}" ${canE?'':'disabled'}>แก้</button>
-        <button class="btn sm danger" data-dl="${l.id}" ${canE?'':'disabled'}>ลบ</button>`})}
-    ${lines.length?`<div class="totalbar">
-      <div><div class="k">ต้นทุนต่อ BATCH</div><div class="v cost-col num">${nf(total,4)}</div></div>
-      <div><div class="k">ได้ผลผลิต</div><div class="v num">${nf(out,3)} ${esc(hd.batch_uom||'')}</div></div>
-      <div><div class="k">ต้นทุนต่อหน่วย</div><div class="v ok cost-col num">${nf(out?total/out:0,4)}</div></div>
-    </div>`:''}
+    <div class="card-h"><h3>วัตถุดิบในสูตร</h3>
+      <span class="sub">กรอก EP (ที่ใช้จริง) ระบบคำนวณ AP (ที่ต้องเบิก) ให้</span></div>
+    <div id="lnHost" class="tbl-wrap"></div>
+    <div class="totalbar" id="tb"></div>
   </div>`);
 
-  $('#edHd').onclick=async()=>{
-    const row=await one('wip_recipe_hd',{eq:{id}});
-    openForm({title:'แก้หัวสูตร WIP',row,fields:[
-      {k:'batch_input_qty',label:'น้ำหนักเข้าหม้อ',type:'number'},
-      {k:'batch_output_qty',label:'ชั่งได้จริง',type:'number',req:true},
-      {k:'batch_uom_id',label:'หน่วย batch',type:'select',req:true,numeric:true,mono:true,opts:LOOK.uomOpt},
-      {k:'shelf_life_hr',label:'อายุเก็บ (ชม.)',type:'number'},
-      {k:'prep_time_min',label:'เวลาเตรียม (นาที)',type:'number'},
-      {k:'method_note',label:'วิธีทำ',type:'textarea',full:true}
-    ],onSave:async p=>{ await upd('wip_recipe_hd',id,p); pgWipDetail(id); }});
+  const hUomCode=()=>{
+    const u=LOOK.uom.find(x=>x.id===Number($('#hUom').value));
+    return u? u.uom_code : '';
   };
-  $('#act').onclick=async()=>{
-    try{ await rpc('fn_activate_recipe',{p_kind:'WIP',p_recipe_id:id});
-      toast('อนุมัติแล้ว'); pgWipDetail(id); }
+  const paintYield=()=>{
+    const i=parseFloat($('#hIn').value), o=parseFloat($('#hOut').value);
+    const el=$('#cookY');
+    if(!(i>0)||!(o>0)){ el.textContent='—'; el.style.color='var(--muted)'; return null; }
+    const y=o/i*100;
+    el.textContent=y.toFixed(2)+'%';
+    el.style.color = y<50?'var(--alert)' : y>100?'var(--gold)' : y<80?'var(--warn)':'var(--ok)';
+    return y;
+  };
+  paintYield();
+
+  const flash=t=>{ $('#saveState').textContent=t; setTimeout(()=>$('#saveState').textContent='',1800); };
+  const saveHd=async(patch)=>{
+    try{ await upd('wip_recipe_hd',id,patch); flash('บันทึกแล้ว'); paintTotals(); }
     catch(e){ toast(pgMsg(e),true); }
   };
-  $('#addLn').onclick=()=>lineForm('WIP',id,null,()=>pgWipDetail(id));
-  $$('#view [data-ed]').forEach(b=>b.onclick=async()=>{
-    const row=await one('wip_recipe_tb',{eq:{id:+b.dataset.ed}});
-    lineForm('WIP',id,row,()=>pgWipDetail(id));
-  });
-  $$('#view [data-dl]').forEach(b=>b.onclick=()=>
-    confirmDel('ลบบรรทัดนี้ออกจากสูตร',
-      async()=>{ await del('wip_recipe_tb',+b.dataset.dl); pgWipDetail(id); }));
+  $('#hIn').onchange   = e=>{ paintYield(); saveHd({batch_input_qty : e.target.value===''?null:Number(e.target.value)}); };
+  $('#hOut').onchange  = e=>{ paintYield(); saveHd({batch_output_qty: Number(e.target.value)}); };
+  $('#hUom').onchange  = e=>{ paintTotals(); saveHd({batch_uom_id: Number(e.target.value)}); };
+  $('#hShelf').onchange= e=>saveHd({shelf_life_hr: e.target.value===''?null:Number(e.target.value)});
+  ['hIn','hOut'].forEach(k=>$('#'+k).oninput=()=>{ paintYield(); });
+
+  let TOTAL=0, NLINES=0;
+  const paintTotals=()=>{
+    const out=parseFloat($('#hOut').value)||0;
+    const per=out? TOTAL/out : 0;
+    $('#tb').innerHTML=`
+      <div><div class="k">ต้นทุนต่อ BATCH</div><div class="v cost-col num">${nf(TOTAL,4)}</div></div>
+      <div><div class="k">ได้ผลผลิต</div><div class="v num">${nf(out,3)} ${esc(hUomCode())}</div></div>
+      <div><div class="k">ต้นทุนต่อหน่วย</div><div class="v ok cost-col num">${nf(per,4)}</div></div>
+      <div style="margin-left:auto"><div class="k">จำนวนบรรทัด</div><div class="v num">${NLINES}</div></div>`;
+  };
+  await lineTable('WIP',id,$('#lnHost'),(t,n)=>{ TOTAL=t; NLINES=n; paintTotals(); });
+
+  $('#act').onclick=async()=>{
+    try{ await rpc('fn_activate_recipe',{p_kind:'WIP',p_recipe_id:id});
+      toast('อนุมัติใช้งานแล้ว'); pgWipDetail(id); }
+    catch(e){ toast(pgMsg(e),true); }
+  };
 }
+
+/* ---------- POS detail ---------- */
+async function pgPosDetail(id){
+  view('<div class="spin">กำลังโหลด…</div>');
+  const hd=await one('pos_recipe_hd',{eq:{id}});
+  if(!hd){ view('<div class="empty"><div class="big">ไม่พบสูตรนี้</div></div>'); return; }
+  const plu=await one('v_pos_recipe_list',{eq:{plu_id:hd.plu_id}});
+  const canE=has('recipe.pos.edit'), canA=has('recipe.pos.approve');
+  const price=Number(plu?.sell_price||0);
+  const net = plu?.vat_type===0 ? price/1.07 : price;
+
+  view(`
+  <div class="btn-row" style="margin-bottom:14px">
+    <button class="btn sm" onclick="location.hash='#/pos'">← กลับรายการ</button>
+    <div class="grow"></div>
+    <span class="code" id="saveState"></span>
+    <button class="btn sm" id="act" ${canA&&hd.status!=='ACTIVE'?'':'disabled'}>อนุมัติใช้งาน</button>
+  </div>
+
+  <div class="card" style="margin-bottom:14px"><div class="card-b">
+    <div style="display:flex;align-items:flex-end;gap:24px;flex-wrap:wrap">
+      <div class="kv"><span class="k">PLU</span><span class="v num">${esc(plu?.plu_code||'')}</span></div>
+      <div class="kv" style="min-width:200px"><span class="k">ชื่อเมนู</span>
+        <span class="v">${esc(plu?.plu_name_th||'')}</span></div>
+      <div class="kv"><span class="k">สถานะ</span><span class="v">${statusPill(hd.status)}</span></div>
+      <div class="kv"><span class="k">สูตรนี้ได้กี่ที่</span>
+        <input class="inp mono" id="hPortion" value="${hd.portion_qty}" style="width:80px" ${canE?'':'disabled'}></div>
+      <div class="kv cost-col"><span class="k">ราคาขาย</span>
+        <span class="v num">${nf(price)} <span style="font-size:11px;color:var(--muted)">${plu?.vat_type===0?'รวม VAT':'ไม่รวม VAT'}</span></span></div>
+      <div class="kv cost-col"><span class="k">ยอดขายไม่รวม VAT</span>
+        <span class="v num">${nf(net,2)}</span></div>
+    </div>
+    <div class="hint" style="margin-top:10px">แก้ราคาขายได้ที่หน้ารายการ PLU · ทุกช่องในหน้านี้บันทึกอัตโนมัติเมื่อออกจากช่อง</div>
+  </div></div>
+
+  <div class="card">
+    <div class="card-h"><h3>ส่วนผสม</h3>
+      <span class="sub">กรอก EP (ที่ใช้จริง) ระบบคำนวณ AP (ที่ต้องเบิก) ให้</span></div>
+    <div id="lnHost" class="tbl-wrap"></div>
+    <div class="totalbar" id="tb"></div>
+  </div>`);
+
+  const flash=t=>{ $('#saveState').textContent=t; setTimeout(()=>$('#saveState').textContent='',1800); };
+  let TOTAL=0, NLINES=0;
+  const paintTotals=()=>{
+    const portion=parseFloat($('#hPortion').value)||1;
+    const per=TOTAL/portion;
+    const fc = net? per/net*100 : null;
+    $('#tb').innerHTML=`
+      <div><div class="k">ต้นทุนต่อที่</div><div class="v cost-col num">${nf(per,4)}</div></div>
+      <div><div class="k">ยอดขายไม่รวม VAT</div><div class="v cost-col num">${nf(net,4)}</div></div>
+      <div><div class="k">FOOD COST</div>
+        <div class="v cost-col num ${fc==null?'':fc>35?'alert':fc>30?'warn':'ok'}">${fc==null?'—':fc.toFixed(2)+'%'}</div></div>
+      <div><div class="k">CONTRIBUTION MARGIN</div>
+        <div class="v ok cost-col num">${nf(net-per,2)}</div></div>
+      <div style="margin-left:auto"><div class="k">จำนวนบรรทัด</div><div class="v num">${NLINES}</div></div>`;
+  };
+
+  $('#hPortion').oninput=paintTotals;
+  $('#hPortion').onchange=async e=>{
+    const v=Number(e.target.value);
+    if(!(v>0)){ toast('จำนวนที่ต้องมากกว่า 0',true); e.target.value=hd.portion_qty; return; }
+    try{ await upd('pos_recipe_hd',id,{portion_qty:v}); flash('บันทึกแล้ว'); }
+    catch(err){ toast(pgMsg(err),true); }
+  };
+
+  await lineTable('POS',id,$('#lnHost'),(t,n)=>{ TOTAL=t; NLINES=n; paintTotals(); });
+
+  $('#act').onclick=async()=>{
+    try{ await rpc('fn_activate_recipe',{p_kind:'POS',p_recipe_id:id});
+      toast('อนุมัติใช้งานแล้ว'); pgPosDetail(id); }
+    catch(e){ toast(pgMsg(e),true); }
+  };
+}
+
 
 /* ---------- POS recipes ---------- */
 async function pgPos(){
@@ -1156,120 +1417,6 @@ async function pgPos(){
       onSave:async p=>{ const r=await ins('pos_recipe_hd',p); location.hash='#/pos/'+r.id; }
     });
   };
-}
-
-async function pgPosDetail(id){
-  view('<div class="spin">กำลังโหลด…</div>');
-  const hd=await one('pos_recipe_hd',{eq:{id}});
-  if(!hd){ view('<div class="empty"><div class="big">ไม่พบสูตรนี้</div></div>'); return; }
-  const plu=await one('v_pos_recipe_list',{eq:{plu_id:hd.plu_id}});
-  const lines=await sel('v_pos_recipe_line',{eq:{recipe_id:id},order:'line_no'});
-  const canE=has('recipe.pos.edit'), canA=has('recipe.pos.approve');
-
-  let total=0;
-  const rows=lines.map(l=>{
-    const c=Number(l.comp_unit_cost||0);
-    const cost=c*Number(l.qty_ap||0);
-    if(!l.is_optional) total+=cost;
-    return {...l,_cost:cost};
-  });
-  const portion=Number(hd.portion_qty)||1;
-  const perPortion=total/portion;
-  const price=Number(plu?.sell_price||0);
-  const net=plu?.vat_type===0? price/1.07 : price;
-  const fc=net? perPortion/net*100 : null;
-
-  view(`
-  <div class="btn-row" style="margin-bottom:14px">
-    <button class="btn sm" onclick="location.hash='#/pos'">← กลับรายการ</button>
-    <div class="grow"></div>
-    <button class="btn sm" id="edHd" ${canE?'':'disabled'}>แก้หัวสูตร</button>
-    <button class="btn sm" id="act" ${canA&&hd.status!=='ACTIVE'?'':'disabled'}>อนุมัติใช้งาน</button>
-    <button class="btn gold sm" id="addLn" ${canE?'':'disabled'}>+ เพิ่มส่วนผสม</button>
-  </div>
-
-  <div class="card" style="margin-bottom:14px"><div class="card-b"><div class="kvrow">
-    <div class="kv"><span class="k">PLU</span><span class="v num">${esc(plu?.plu_code||'')}</span></div>
-    <div class="kv"><span class="k">ชื่อเมนู</span><span class="v">${esc(plu?.plu_name_th||'')}</span></div>
-    <div class="kv"><span class="k">ได้กี่ที่</span><span class="v num">${portion}</span></div>
-    <div class="kv cost-col"><span class="k">ราคาขาย</span><span class="v num">${nf(price)}
-      <span style="font-size:11px;color:var(--muted)">${plu?.vat_type===0?'รวม VAT':'ไม่รวม VAT'}</span></span></div>
-    <div class="kv"><span class="k">เวอร์ชัน</span><span class="v num">v${hd.version}</span></div>
-    <div class="kv"><span class="k">สถานะ</span><span class="v">${statusPill(hd.status)}</span></div>
-  </div></div></div>
-
-  <div class="card">
-    <div class="card-h"><h3>ส่วนผสม</h3><span class="sub">กรอก EP (ที่ใช้จริง) ระบบคำนวณ AP (ที่ต้องเบิก)</span></div>
-    ${tbl([
-      {k:'line_no',h:'#',cls:'code'},
-      {h:'วัตถุดิบ',raw:true,get:l=>`<div class="strong">${esc(l.comp_name)}</div><div class="code">${esc(l.comp_code)}</div>`},
-      {k:'comp_type',h:'ชนิด',raw:true,fmt:v=>`<span class="pill ${v==='WIP'?'gold':'mute'} mono">${esc(v)}</span>`},
-      {k:'prep_code',h:'วิธีเตรียม',raw:true,fmt:v=>v?`<span class="pill mute mono">${esc(v)}</span>`:'—'},
-      {h:'EP',r:true,cls:'num',get:l=>`${nf(l.qty_ep,3)} ${l.uom_code}`},
-      {k:'yield_pct_used',h:'Yield',r:true,raw:true,fmt:yPill},
-      {k:'qty_ap',h:'AP (เบิก)',r:true,cls:'num strong',fmt:v=>nf(v,3)},
-      {h:'สัดส่วนสูญเสีย',raw:true,get:l=>epap(l.yield_pct_used)},
-      {k:'comp_unit_cost',h:'ต้นทุน/หน่วย',r:true,cost:true,cls:'num',fmt:v=>nf(v,4)},
-      {k:'_cost',h:'รวม',r:true,cost:true,cls:'num strong',fmt:v=>nf(v,4)}
-    ], rows, {emptyTitle:'ยังไม่มีส่วนผสม',emptySub:'กด “เพิ่มส่วนผสม” เพื่อเริ่ม',
-      actions:l=>`<button class="btn sm" data-ed="${l.id}" ${canE?'':'disabled'}>แก้</button>
-        <button class="btn sm danger" data-dl="${l.id}" ${canE?'':'disabled'}>ลบ</button>`})}
-    ${rows.length?`<div class="totalbar">
-      <div><div class="k">ต้นทุนต่อที่</div><div class="v cost-col num">${nf(perPortion,4)}</div></div>
-      <div><div class="k">ยอดขายไม่รวม VAT</div><div class="v cost-col num">${nf(net,4)}</div></div>
-      <div><div class="k">FOOD COST</div><div class="v cost-col num ${fc==null?'':fc>35?'alert':fc>30?'warn':'ok'}">${fc==null?'—':fc.toFixed(2)+'%'}</div></div>
-      <div><div class="k">CONTRIBUTION MARGIN</div><div class="v ok cost-col num">${nf(net-perPortion,2)}</div></div>
-    </div>`:''}
-  </div>`);
-
-  $('#edHd').onclick=()=>openForm({title:'แก้หัวสูตร',row:hd,fields:[
-    {k:'portion_qty',label:'สูตรนี้ได้กี่ที่',type:'number',req:true},
-    {k:'method_note',label:'วิธีทำ',type:'textarea',full:true}
-  ],onSave:async p=>{ await upd('pos_recipe_hd',id,p); pgPosDetail(id); }});
-
-  $('#act').onclick=async()=>{
-    try{ await rpc('fn_activate_recipe',{p_kind:'POS',p_recipe_id:id});
-      toast('อนุมัติแล้ว'); pgPosDetail(id); }
-    catch(e){ toast(pgMsg(e),true); }
-  };
-  $('#addLn').onclick=()=>lineForm('POS',id,null,()=>pgPosDetail(id));
-  $$('#view [data-ed]').forEach(b=>b.onclick=async()=>{
-    const row=await one('pos_recipes_tb',{eq:{id:+b.dataset.ed}});
-    lineForm('POS',id,row,()=>pgPosDetail(id));
-  });
-  $$('#view [data-dl]').forEach(b=>b.onclick=()=>
-    confirmDel('ลบส่วนผสมนี้ออกจากสูตร',
-      async()=>{ await del('pos_recipes_tb',+b.dataset.dl); pgPosDetail(id); }));
-}
-
-/* ---------- recipe line form (ใช้ร่วมกันทั้ง WIP และ POS) ---------- */
-async function lineForm(kind, recipeId, row, done){
-  const table = kind==='WIP' ? 'wip_recipe_tb' : 'pos_recipes_tb';
-  const opts  = await itemOptions(kind==='WIP'?['RM','WIP','PACK']:null);
-  openForm({
-    title:(row?'แก้':'เพิ่ม')+'ส่วนผสม',
-    row,
-    note:'กรอกปริมาณที่<b>ใช้จริง (EP)</b> ระบบจะดึง Yield มาคำนวณปริมาณที่ต้องเบิก (AP) ให้เอง',
-    fields:[
-      {k:'comp_item_id',label:'วัตถุดิบ / WIP',type:'select',req:true,numeric:true,full:true,opts},
-      {k:'prep_code_id',label:'วิธีเตรียม',type:'select',numeric:true,opts:LOOK.prepOpt,
-        hint:'เว้นว่าง = ใช้ค่าเริ่มต้นของวัตถุดิบ'},
-      {k:'qty_ep',label:'ปริมาณที่ใช้จริง (EP)',type:'number',req:true,ph:'150'},
-      {k:'uom_id',label:'หน่วย',type:'select',req:true,numeric:true,mono:true,opts:LOOK.uomOpt},
-      {k:'yield_override',label:'กำหนด Yield เอง (%)',type:'number',
-        hint:'เว้นว่าง = ใช้ค่าจาก Yield Master'},
-      {k:'is_optional',label:'เป็นของเสริม',type:'switch',on:'ไม่คิดต้นทุน'},
-      {k:'note',label:'หมายเหตุ',full:true,ph:'หั่นชิ้น 2 ซม.'}
-    ],
-    onSave:async p=>{
-      if(row){ await upd(table,row.id,p); }
-      else{
-        const n=await rpc('fn_next_line_no',{p_kind:kind,p_recipe_id:recipeId});
-        await ins(table,{...p, recipe_id:recipeId, line_no:n});
-      }
-      done();
-    }
-  });
 }
 
 /* ---------- settings ---------- */
