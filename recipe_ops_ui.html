@@ -204,6 +204,8 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
 .edit-tbl tr.row-err{background:var(--warn-soft)}
 .edit-tbl tr.row-err:hover{background:#F7E9CC}
 .totalbar .v.alert{color:#F09A91;font-size:13px;font-weight:500}
+.pxcell{cursor:pointer;padding:3px 6px;border-radius:6px;display:inline-block}
+.pxcell:hover{background:var(--gold-soft);box-shadow:inset 0 0 0 1px var(--gold)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -483,6 +485,23 @@ async function loadLookups(){
   LOOK.pcatOpt = pcat.map(c=>({v:c.id,t:`${c.cat_code} — ${c.cat_name_th}`}));
   LOOK_AT = Date.now();
 }
+/* ตัวเลือกวัตถุดิบพร้อมบอกสถานะราคา */
+async function itemOptionsPrice(){
+  const rows=await sel('v_item_price',{order:'item_code'});
+  return rows.map(r=>({v:r.item_id,
+    t:`${r.item_code} — ${r.item_name_th}  ·  ${r.purchase_price==null
+        ? 'ยังไม่ตั้งราคา'
+        : nf(r.purchase_price,2)+'/'+(r.purchase_uom||r.stock_uom)}`}));
+}
+/* ตัวเลือกวัตถุดิบพร้อมบอกสถานะ ConvFact */
+async function itemOptionsConv(){
+  const rows=await sel('v_item_conv_status',{order:'item_code'});
+  return rows.map(r=>({v:r.item_id,
+    t:`${r.item_code} — ${r.item_name_th}  ·  ${
+        r.conv_count>0 ? 'ตั้งแล้ว '+r.conv_count+' รายการ'
+        : r.needs_conv ? '⚠ ยังไม่ตั้ง (จำเป็น)'
+        : 'ยังไม่ตั้ง'}`}));
+}
 async function itemOptions(types){
   const rows=await sel('rawmat_item',{select:'id,item_code,item_name_th,item_type,is_active',order:'item_code'});
   return rows.filter(r=>r.is_active&&(!types||types.includes(r.item_type)))
@@ -640,7 +659,8 @@ const ENT = {
       {k:'note',h:'ที่มา / วิธีวัด'}
     ],
     form:async()=>[
-      {k:'item_id',label:'วัตถุดิบ',type:'select',req:true,numeric:true,full:true,opts:await itemOptions()},
+      {k:'item_id',label:'วัตถุดิบ',type:'select',req:true,numeric:true,full:true,
+        opts:await itemOptionsConv(),hint:'⚠ = หน่วยเก็บเป็นกลุ่มนับชิ้น หรือหน่วยซื้อคนละมิติ จำเป็นต้องมี ConvFact'},
       {k:'from_uom_id',label:'จากหน่วย',type:'select',req:true,numeric:true,mono:true,opts:LOOK.uomOpt},
       {k:'to_uom_id',label:'เป็นหน่วย',type:'select',req:true,numeric:true,mono:true,opts:LOOK.uomOpt},
       {k:'conv_fact',label:'ConvFact',type:'number',req:true,ph:'20',hint:'1 มะนาว = 20 ML → ใส่ 20'},
@@ -661,8 +681,11 @@ const ENT = {
       {k:'is_yield_managed',h:'Yield',c:true,raw:true,
         fmt:v=>v?'<span class="pill ok">คุม</span>':'<span class="pill mute">—</span>'},
       {h:'ราคาซื้อ',r:true,cost:true,cls:'num',raw:true,
-        get:r=>r.purchase_price==null?'—'
-          :`${nf(r.purchase_price,2)}<span class="code">/${esc(r.price_uom||'')}</span>`},
+        get:r=>`<span class="pxcell" data-item="${r.id}" title="คลิกเพื่อตั้ง/แก้ราคา">`
+          +(r.purchase_price==null
+            ? '<span class="pill alert">ยังไม่ตั้ง</span>'
+            : `${nf(r.purchase_price,2)}<span class="code">/${esc(r.price_uom||'')}</span>`)
+          +'</span>'},
       {k:'unit_cost',h:'ต้นทุน/หน่วยเก็บ',r:true,cost:true,cls:'num',raw:true,
         fmt:v=>v==null?'<span class="pill alert">ไม่มีราคา</span>':nf(v,4)},
       {k:'is_active',h:'ใช้งาน',c:true,raw:true,
@@ -840,6 +863,33 @@ async function pgUnit(){
       <button class="${unitTab==='conv'?'on':''}" data-t="conv">ConvFact ต่อวัตถุดิบ</button>
     </div></div><div id="sub" style="margin-top:14px"></div>`);
   $$('#view .tabs button').forEach(b=>b.onclick=()=>{ unitTab=b.dataset.t; pgUnit(); });
+
+  if(unitTab==='conv'){
+    const st=await sel('v_item_conv_status',{order:'item_code'});
+    const missing=st.filter(r=>r.needs_conv && r.conv_count===0);
+    const errs=st.filter(r=>r.error_lines>0);
+    if(missing.length||errs.length){
+      $('#sub').insertAdjacentHTML('beforebegin',`
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-h"><h3>วัตถุดิบที่ยังขาด ConvFact</h3>
+            <span class="sub">${missing.length} รายการ${errs.length?` · มี ${errs.length} ตัวที่ทำให้สูตรคำนวณไม่ได้แล้ว`:''}</span></div>
+          <div class="tbl-wrap" style="max-height:260px">
+          ${tbl([
+            {k:'item_code',h:'รหัส',cls:'code'},
+            {k:'item_name_th',h:'ชื่อวัตถุดิบ',cls:'strong'},
+            {k:'stock_uom',h:'หน่วยเก็บ',cls:'num'},
+            {k:'purchase_uom',h:'หน่วยซื้อ',cls:'num'},
+            {h:'เหตุผล',get:r=>r.stock_dim==='EACH'
+              ?'หน่วยเก็บเป็นกลุ่มนับชิ้น แปลงเป็นน้ำหนัก/ปริมาตรเองไม่ได้'
+              :'หน่วยซื้ออยู่คนละมิติกับหน่วยเก็บ'},
+            {k:'error_lines',h:'สูตรที่พังแล้ว',r:true,raw:true,
+              fmt:v=>v>0?`<span class="pill alert mono">${v} บรรทัด</span>`:'<span class="code">—</span>'}
+          ], missing.concat(errs.filter(e=>!missing.find(m=>m.item_id===e.item_id))),
+             {emptyTitle:'ตั้งครบแล้ว'})}
+          </div>
+        </div>`);
+    }
+  }
   await listPage(unitTab==='uom'?'uom':'conv', $('#sub'));
 }
 
@@ -953,11 +1003,15 @@ async function pgRawmat(){
       openForm({
         title:'เลือกวัตถุดิบที่จะตั้งราคา',
         fields:[{k:'item_id',label:'วัตถุดิบ',type:'select',req:true,numeric:true,full:true,
-                 opts:await itemOptions()}],
+                 opts:await itemOptionsPrice(),
+                 hint:'หรือกดที่ช่องราคาในตารางได้เลย'}],
         onSave:async p=>{ setTimeout(()=>priceForm(p.item_id,()=>pgRawmat()),150); }
       });
     };
     bar.insertBefore(b, bar.querySelector('[data-add]'));
+  }
+  if(has('master.item.edit')){
+    $$('#view .pxcell').forEach(c=>c.onclick=()=>priceForm(+c.dataset.item,()=>pgRawmat()));
   }
 }
 
@@ -968,11 +1022,17 @@ async function priceForm(itemId, onDone){
   if(!it){ toast('ไม่พบวัตถุดิบ',true); return; }
   const cur=await one('v_item_price',{eq:{item_id:itemId}});
   const uoms=uomsFor(itemId);
+  const hasPrice = cur && cur.purchase_price!=null;
   openForm({
-    title:`ตั้งราคาซื้อ — ${it.item_name_th}`,
-    note:'กรอกราคาตามที่ซื้อจริง เช่น ต่อลัง ต่อแพ็ค ต่อขวด ระบบจะหารด้วย ConvFact เป็นต้นทุนต่อหน่วยเก็บให้เอง',
+    title:(hasPrice?'แก้ราคาซื้อ — ':'ตั้งราคาซื้อ — ')+it.item_name_th,
+    note: hasPrice
+      ? `ราคาปัจจุบัน <b>${nf(cur.purchase_price,2)} /${esc(cur.purchase_uom||cur.stock_uom)}</b>
+         → ต้นทุน <b>${nf(cur.unit_cost,4)} /${esc(cur.stock_uom)}</b>
+         ${cur.pack_size?`(1 ${esc(cur.purchase_uom)} = ${nf(cur.pack_size,3)} ${esc(cur.stock_uom)})`:''}
+         <br>บันทึกใหม่จะปิดช่วงราคาเดิมให้ ต้นทุนย้อนหลังไม่เปลี่ยน`
+      : 'กรอกราคาตามที่ซื้อจริง เช่น ต่อลัง ต่อแพ็ค ต่อขวด ระบบจะหารด้วย ConvFact เป็นต้นทุนต่อหน่วยเก็บให้เอง',
     row:{purchase_price:cur?.purchase_price ?? '',
-         purchase_uom_id:cur?.cost_id ? undefined : it.stock_uom_id},
+         purchase_uom_id:cur?.purchase_uom_id ?? it.stock_uom_id},
     fields:[
       {k:'purchase_price',label:'ราคาที่ซื้อ (บาท)',type:'number',req:true,ph:'160'},
       {k:'purchase_uom_id',label:'ต่อ 1 หน่วย',type:'select',req:true,numeric:true,mono:true,
