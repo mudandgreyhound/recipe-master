@@ -458,6 +458,12 @@ const statusPill = s => s==='ACTIVE'?'<span class="pill ok">ACTIVE</span>'
   : s? '<span class="pill mute">'+esc(s)+'</span>' : '<span class="pill alert">ไม่มีสูตร</span>';
 
 /* ---------- lookups ---------- */
+let LOOK_AT=0;
+/* โหลดข้อมูลอ้างอิงใหม่ถ้าเก่าเกิน 15 วินาที — กัน dropdown ค้างค่าเดิม
+   หลังผู้ใช้เพิ่งไปเพิ่มหมวด/หน่วย/วิธีเตรียมมาจากอีกหน้า */
+async function freshLook(force){
+  if(force || Date.now()-LOOK_AT > 15000) await loadLookups();
+}
 async function loadLookups(){
   const [uom,cat,prep,role,brand,dep,pcat] = await Promise.all([
     sel('uom_tb',{order:'uom_code'}),
@@ -475,6 +481,7 @@ async function loadLookups(){
   LOOK.roleOpt = role.map(r=>({v:r.id,t:`${r.role_code} — ${r.role_name}`}));
   LOOK.depOpt  = dep.map(d=>({v:d.id,t:`${d.dep_code} — ${d.dep_name_th}`}));
   LOOK.pcatOpt = pcat.map(c=>({v:c.id,t:`${c.cat_code} — ${c.cat_name_th}`}));
+  LOOK_AT = Date.now();
 }
 async function itemOptions(types){
   const rows=await sel('rawmat_item',{select:'id,item_code,item_name_th,item_type,is_active',order:'item_code'});
@@ -784,11 +791,19 @@ async function listPage(key, host){
       </div>
     </div>`;
 
+  const LOOKUP_ENT=new Set(['uom','wipcat','prep','dep','poscat','brand']);
   const openEditor=async(row)=>{
+    await freshLook();                       // ให้ dropdown เห็นข้อมูลที่เพิ่งเพิ่มจากหน้าอื่น
     const fields=await e.form();
     openForm({
       title:(row?'แก้ไข':'เพิ่ม')+e.title, fields, row, note:e.note,
-      onSave:async(p)=>{ if(row) await upd(e.table,row.id,p); else await ins(e.table,p); reload(); }
+      onSave:async(p)=>{
+        if(row) await upd(e.table,row.id,p); else await ins(e.table,p);
+        if(LOOKUP_ENT.has(key)) await loadLookups();
+        if(key==='rawmat') ITEMS=null;
+        if(key==='conv')   CONVS=null;
+        reload();
+      }
     });
   };
 
@@ -797,7 +812,13 @@ async function listPage(key, host){
     openEditor(await one(e.table,{eq:{id:+b.dataset.ed}})));
   target.querySelectorAll('[data-dl]').forEach(b=>b.onclick=()=>
     confirmDel('ลบรายการนี้ถาวร ถ้ามีข้อมูลอื่นอ้างถึงอยู่ ระบบจะไม่ยอมให้ลบ',
-      async()=>{ await del(e.table,+b.dataset.dl); reload(); }));
+      async()=>{
+        await del(e.table,+b.dataset.dl);
+        if(LOOKUP_ENT.has(key)) await loadLookups();
+        if(key==='rawmat') ITEMS=null;
+        if(key==='conv')   CONVS=null;
+        reload();
+      }));
 
   const q=target.querySelector('[data-q]');
   q.oninput=ev=>{
@@ -942,7 +963,7 @@ async function pgRawmat(){
 
 /* ---------- ฟอร์มตั้งราคาซื้อ ---------- */
 async function priceForm(itemId, onDone){
-  await allItems(); await allConvs();
+  await freshLook(); await allItems(); await allConvs();
   const it=(ITEMS||[]).find(i=>i.id===itemId);
   if(!it){ toast('ไม่พบวัตถุดิบ',true); return; }
   const cur=await one('v_item_price',{eq:{item_id:itemId}});
@@ -965,6 +986,7 @@ async function priceForm(itemId, onDone){
         {v:'AX',t:'จาก Dynamics AX'},{v:'AVG',t:'เฉลี่ย'}],def:'MANUAL'}
     ],
     onSave:async p=>{
+      ITEMS=null;
       const unit=await rpc('fn_set_item_price',{
         p_item_id:itemId, p_purchase_price:p.purchase_price,
         p_purchase_uom_id:p.purchase_uom_id, p_eff_from:p.eff_from,
@@ -1007,6 +1029,7 @@ async function pgWip(){
     $$('#view tbody tr[data-i]').forEach(tr=>tr.hidden=!tr.textContent.toLowerCase().includes(s));
   };
   $('#add').onclick=async()=>{
+    await freshLook();
     openForm({
       title:'สร้างสูตร WIP',
       note:'กรอกน้ำหนักจริงที่ชั่งได้ ระบบคำนวณ Cook Yield ให้เอง',
@@ -1067,6 +1090,7 @@ function ucCell(l){
    ตารางส่วนผสมแบบแก้ไขในที่ — ใช้ร่วมกันทั้ง WIP และ PLU
    ============================================================ */
 async function lineTable(kind, recipeId, host, onTotals){
+  await freshLook();
   const vw    = kind==='WIP' ? 'v_wip_recipe_line' : 'v_pos_recipe_line';
   const table = kind==='WIP' ? 'wip_recipe_tb'     : 'pos_recipes_tb';
   const canE  = has(kind==='WIP' ? 'recipe.wip.edit' : 'recipe.pos.edit');
@@ -1457,7 +1481,7 @@ async function pgPos(){
     triV=b.dataset.v; applyFilter();
   });
 
-  $('#addPlu').onclick=()=>openForm({
+  $('#addPlu').onclick=async()=>{ await freshLook(); openForm({
     title:'เพิ่ม PLU',
     fields:[
       {k:'plu_code',label:'รหัส PLU',req:true,mono:true,ph:'CPF0001'},
@@ -1472,7 +1496,7 @@ async function pgPos(){
       {k:'is_active',label:'เปิดขาย',type:'switch',def:true,full:true}
     ],
     onSave:async p=>{ await ins('pos_plu_item',p); pgPos(); }
-  });
+  }); };
 
   $('#addRec').onclick=async()=>{
     const noRec=rows.filter(r=>!r.recipe_id);
