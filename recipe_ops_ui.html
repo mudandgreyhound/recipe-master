@@ -1306,6 +1306,8 @@ async function pgWipDetail(id){
   view('<div class="spin">กำลังโหลด…</div>');
   const hd=await one('v_wip_recipe_list',{eq:{recipe_id:id}});
   if(!hd){ view('<div class="empty"><div class="big">ไม่พบสูตรนี้</div>อาจถูกลบไปแล้ว</div>'); return; }
+  // view ไม่มีคอลัมน์ id ของหน่วยและอายุเก็บ ต้องอ่านจากตารางจริง
+  const raw=await one('wip_recipe_hd',{eq:{id}}) || {};
   const canE=has('recipe.wip.edit'), canA=has('recipe.wip.approve');
 
   view(`
@@ -1324,24 +1326,31 @@ async function pgWipDetail(id){
       <div class="kv"><span class="k">สถานะ</span><span class="v">${statusPill(hd.status)}</span></div>
 
       <div class="kv"><span class="k">น้ำหนักเข้าหม้อ</span>
-        <input class="inp mono" id="hIn" value="${hd.batch_input_qty ?? ''}"
+        <input class="inp mono" id="hIn" value="${raw.batch_input_qty ?? ''}"
                style="width:100px" ${canE?'':'disabled'}></div>
       <div style="font-size:20px;color:var(--muted);padding-bottom:6px">→</div>
       <div class="kv"><span class="k">ชั่งได้จริงหลังปรุง</span>
-        <input class="inp mono" id="hOut" value="${hd.batch_output_qty ?? ''}"
+        <input class="inp mono" id="hOut" value="${raw.batch_output_qty ?? ''}"
                style="width:100px" ${canE?'':'disabled'}></div>
       <div class="kv"><span class="k">หน่วย</span>
         <select class="inp mono" id="hUom" style="width:96px" ${canE?'':'disabled'}>
-          ${optList(LOOK.uom.filter(u=>u.is_active),hd.batch_uom_id||0,'id','uom_code')}
+          ${optList(LOOK.uom.filter(u=>u.is_active),raw.batch_uom_id||0,'id','uom_code')}
         </select></div>
       <div class="kv"><span class="k">อายุเก็บ (ชม.)</span>
-        <input class="inp mono" id="hShelf" value="${hd.shelf_life_hr ?? ''}"
+        <input class="inp mono" id="hShelf" value="${raw.shelf_life_hr ?? ''}"
+               style="width:80px" ${canE?'':'disabled'}></div>
+      <div class="kv"><span class="k">เวลาเตรียม (นาที)</span>
+        <input class="inp mono" id="hPrep" value="${raw.prep_time_min ?? ''}"
                style="width:80px" ${canE?'':'disabled'}></div>
 
       <div style="margin-left:auto;text-align:right">
         <div class="k" style="font-size:10.5px;color:var(--muted);font-family:var(--f-mono)">COOK YIELD</div>
         <div class="num" id="cookY" style="font-size:26px;font-weight:600">—</div>
       </div>
+    </div>
+    <div style="margin-top:14px">
+      <label class="fl">วิธีทำ</label>
+      <textarea class="inp" id="hNote" rows="2" ${canE?'':'disabled'}>${esc(raw.method_note ?? '')}</textarea>
     </div>
     <div class="hint" style="margin-top:10px">ระบบคำนวณ Cook Yield จากน้ำหนักจริง ไม่ต้องกรอกเปอร์เซ็นต์เอง · ทุกช่องบันทึกอัตโนมัติเมื่อออกจากช่อง</div>
   </div></div>
@@ -1370,13 +1379,19 @@ async function pgWipDetail(id){
 
   const flash=t=>{ $('#saveState').textContent=t; setTimeout(()=>$('#saveState').textContent='',1800); };
   const saveHd=async(patch)=>{
-    try{ await upd('wip_recipe_hd',id,patch); flash('บันทึกแล้ว'); paintTotals(); }
-    catch(e){ toast(pgMsg(e),true); }
+    try{
+      const back=await upd('wip_recipe_hd',id,patch);   // ค่าที่ฐานข้อมูลรับจริง
+      Object.assign(raw, back);
+      flash('บันทึกแล้ว');
+      paintTotals();
+    }catch(e){ toast(pgMsg(e),true); }
   };
   $('#hIn').onchange   = e=>{ paintYield(); saveHd({batch_input_qty : e.target.value===''?null:Number(e.target.value)}); };
   $('#hOut').onchange  = e=>{ paintYield(); saveHd({batch_output_qty: Number(e.target.value)}); };
   $('#hUom').onchange  = e=>{ paintTotals(); saveHd({batch_uom_id: Number(e.target.value)}); };
   $('#hShelf').onchange= e=>saveHd({shelf_life_hr: e.target.value===''?null:Number(e.target.value)});
+  $('#hPrep').onchange = e=>saveHd({prep_time_min: e.target.value===''?null:Number(e.target.value)});
+  $('#hNote').onchange = e=>saveHd({method_note: e.target.value.trim()||null});
   ['hIn','hOut'].forEach(k=>$('#'+k).oninput=()=>{ paintYield(); });
 
   let TOTAL=0, NLINES=0, NBAD=0;
