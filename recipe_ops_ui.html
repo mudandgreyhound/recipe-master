@@ -201,6 +201,9 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
 .edit-tbl .px{cursor:pointer;border-radius:6px}
 .edit-tbl .px:hover{background:var(--gold-soft);box-shadow:inset 0 0 0 1px var(--gold)}
 .edit-tbl .price2{color:var(--gold);font-size:10.5px;line-height:1.2}
+.edit-tbl tr.row-err{background:var(--warn-soft)}
+.edit-tbl tr.row-err:hover{background:#F7E9CC}
+.totalbar .v.alert{color:#F09A91;font-size:13px;font-weight:500}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -261,7 +264,7 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
    ========================================================================== */
 const CONFIG = {
   url : 'https://xhcaaypytzbpltubmutq.supabase.co',
-  anon: 'sb_publishable_jz5v8u_LAjpMpD47yAPFHg_qmULqX_l'
+  anon: 'PASTE_ANON_KEY_HERE'
 };
 
 const sb = window.supabase.createClient(CONFIG.url, CONFIG.anon);
@@ -500,6 +503,7 @@ async function pgDashboard(){
   const mx=Math.max(...fc.map(f=>+f.n),1);
 
   const issues=[
+    ['alert',s.uom_error_lines||0,'บรรทัดสูตรที่แปลงหน่วยไม่ได้','ต้นทุนของสูตรนั้นคำนวณไม่ได้ทั้งใบ','unit'],
     ['alert',noRecipe,'PLU ขายอยู่แต่ไม่มีสูตร','ตัดสต๊อกไม่ได้ ต้นทุนคิดเป็น 0','pos'],
     ['alert',s.item_no_cost||0,'วัตถุดิบไม่มีราคาล่าสุด','ทำให้ต้นทุนทุกสูตรที่ใช้ต่ำกว่าจริง','rawmat'],
     ['warn',noYield,'วัตถุดิบที่ยังไม่ตั้ง Yield','ระบบใช้ 100% อยู่','yield'],
@@ -1048,7 +1052,11 @@ const optList=(arr,sel,val,txt)=>arr.map(o=>
 
 /* เซลล์ต้นทุน: บรรทัดบน = ต้นทุนต่อหน่วยเก็บ, บรรทัดล่าง = ราคาที่ซื้อจริง */
 function ucCell(l){
-  if(l.comp_unit_cost==null||Number(l.comp_unit_cost)===0)
+  if(l.uom_error)
+    return `<span class="pill warn" title="หน่วยในสูตรคือ ${esc(l.uom_code)} แต่วัตถุดิบเก็บเป็น ${esc(l.comp_stock_uom)} — ต้องกำหนด ConvFact ก่อน">ต้องมี ConvFact</span>`;
+  if(l.comp_unit_cost==null)
+    return '<span class="pill warn">คำนวณไม่ได้</span>';
+  if(Number(l.comp_unit_cost)===0)
     return '<span class="pill alert">ไม่มีราคา</span>';
   const showPrice = l.comp_price!=null && l.comp_price_uom && l.comp_price_uom!==l.comp_stock_uom;
   return `${nf(l.comp_unit_cost,4)}<span class="code">/${esc(l.comp_stock_uom)}</span>`
@@ -1071,7 +1079,7 @@ async function lineTable(kind, recipeId, host, onTotals){
     const auto = l.yield_override==null ? l.yield_pct_used : null;
     return `<tr data-id="${l.id}" data-item="${l.comp_item_id}"
                 data-auto="${auto ?? l.yield_pct_used}" data-cost="${l.line_cost||0}"
-                data-opt="${l.is_optional?1:0}">
+                data-opt="${l.is_optional?1:0}" class="${l.uom_error?'row-err':''}">
       <td class="code">${l.line_no}</td>
       <td><div class="strong">${esc(l.comp_name)}</div>
           <div class="code">${esc(l.comp_code)}${l.comp_type==='WIP'?' · WIP':''}</div></td>
@@ -1117,11 +1125,12 @@ async function lineTable(kind, recipeId, host, onTotals){
   const body=host.querySelector('#lnBody');
 
   const totals=()=>{
-    let t=0;
+    let t=0, bad=0;
     body.querySelectorAll('tr').forEach(tr=>{
-      if(tr.dataset.opt!=='1') t+=Number(tr.dataset.cost||0);
+      if(tr.classList.contains('row-err')) bad++;
+      else if(tr.dataset.opt!=='1') t+=Number(tr.dataset.cost||0);
     });
-    onTotals(t, body.querySelectorAll('tr').length);
+    onTotals(bad? null : t, body.querySelectorAll('tr').length, bad);
   };
 
   const liveAP=tr=>{
@@ -1145,6 +1154,7 @@ async function lineTable(kind, recipeId, host, onTotals){
     tr.dataset.auto = l.yield_override==null ? l.yield_pct_used : tr.dataset.auto;
     tr.dataset.cost = l.line_cost||0;
     tr.dataset.opt  = l.is_optional?1:0;
+    tr.classList.toggle('row-err', !!l.uom_error);
     tr.querySelector('.ap').textContent=nf(l.qty_ap,3);
     tr.querySelector('.bar').innerHTML=epap(l.yield_pct_used);
     tr.querySelector('.uc').innerHTML=ucCell(l);
@@ -1285,9 +1295,15 @@ async function pgWipDetail(id){
   $('#hShelf').onchange= e=>saveHd({shelf_life_hr: e.target.value===''?null:Number(e.target.value)});
   ['hIn','hOut'].forEach(k=>$('#'+k).oninput=()=>{ paintYield(); });
 
-  let TOTAL=0, NLINES=0;
+  let TOTAL=0, NLINES=0, NBAD=0;
   const paintTotals=()=>{
     const out=parseFloat($('#hOut').value)||0;
+    if(TOTAL==null){
+      $('#tb').innerHTML=`<div><div class="k">ต้นทุน</div>
+        <div class="v alert">คำนวณไม่ได้ — มี ${NBAD} บรรทัดที่แปลงหน่วยไม่ได้</div></div>
+        <div style="margin-left:auto"><div class="k">จำนวนบรรทัด</div><div class="v num">${NLINES}</div></div>`;
+      return;
+    }
     const per=out? TOTAL/out : 0;
     $('#tb').innerHTML=`
       <div><div class="k">ต้นทุนต่อ BATCH</div><div class="v cost-col num">${nf(TOTAL,4)}</div></div>
@@ -1295,7 +1311,7 @@ async function pgWipDetail(id){
       <div><div class="k">ต้นทุนต่อหน่วย</div><div class="v ok cost-col num">${nf(per,4)}</div></div>
       <div style="margin-left:auto"><div class="k">จำนวนบรรทัด</div><div class="v num">${NLINES}</div></div>`;
   };
-  await lineTable('WIP',id,$('#lnHost'),(t,n)=>{ TOTAL=t; NLINES=n; paintTotals(); });
+  await lineTable('WIP',id,$('#lnHost'),(t,n,bad)=>{ TOTAL=t; NLINES=n; NBAD=bad||0; paintTotals(); });
 
   $('#act').onclick=async()=>{
     try{ await rpc('fn_activate_recipe',{p_kind:'WIP',p_recipe_id:id});
@@ -1346,8 +1362,14 @@ async function pgPosDetail(id){
   </div>`);
 
   const flash=t=>{ $('#saveState').textContent=t; setTimeout(()=>$('#saveState').textContent='',1800); };
-  let TOTAL=0, NLINES=0;
+  let TOTAL=0, NLINES=0, NBAD=0;
   const paintTotals=()=>{
+    if(TOTAL==null){
+      $('#tb').innerHTML=`<div><div class="k">ต้นทุน</div>
+        <div class="v alert">คำนวณไม่ได้ — มี ${NBAD} บรรทัดที่แปลงหน่วยไม่ได้</div></div>
+        <div style="margin-left:auto"><div class="k">จำนวนบรรทัด</div><div class="v num">${NLINES}</div></div>`;
+      return;
+    }
     const portion=parseFloat($('#hPortion').value)||1;
     const per=TOTAL/portion;
     const fc = net? per/net*100 : null;
@@ -1369,7 +1391,7 @@ async function pgPosDetail(id){
     catch(err){ toast(pgMsg(err),true); }
   };
 
-  await lineTable('POS',id,$('#lnHost'),(t,n)=>{ TOTAL=t; NLINES=n; paintTotals(); });
+  await lineTable('POS',id,$('#lnHost'),(t,n,bad)=>{ TOTAL=t; NLINES=n; NBAD=bad||0; paintTotals(); });
 
   $('#act').onclick=async()=>{
     try{ await rpc('fn_activate_recipe',{p_kind:'POS',p_recipe_id:id});
