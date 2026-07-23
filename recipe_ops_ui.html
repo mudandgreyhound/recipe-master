@@ -1536,6 +1536,8 @@ async function pgPos(){
     if(r.recipe_id) location.hash='#/pos/'+r.recipe_id;
     else toast('PLU นี้ยังไม่มีสูตร กด “สร้างสูตร” เพื่อเพิ่ม');
   });
+  // ปุ่มลัด "แก้/ดูสูตร" ในคอลัมน์สถานะ
+
 
   let triV='all';
   const applyFilter=()=>{
@@ -1575,19 +1577,24 @@ async function pgPos(){
 
   $('#addRec').onclick=async()=>{
     const noRec=rows.filter(r=>!r.recipe_id);
-    if(!noRec.length){ toast('ทุก PLU มีสูตรใช้งานแล้ว'); return; }
+    if(!noRec.length){ toast('ทุก PLU มีสูตรอยู่แล้ว — คลิกที่แถวเพื่อเข้าไปแก้'); return; }
     openForm({
       title:'สร้างสูตร PLU',
       note:'บันทึกแล้วจะเป็นสถานะ DRAFT ต้องกดอนุมัติก่อนจึงถูกใช้คำนวณต้นทุน',
       fields:[
         {k:'plu_id',label:'PLU',type:'select',req:true,numeric:true,full:true,
           opts:noRec.map(r=>({v:r.plu_id,t:`${r.plu_code} — ${r.plu_name_th}`})),
-          hint:'แสดงเฉพาะ PLU ที่ยังไม่มีสูตรใช้งาน'},
+          hint:'แสดงเฉพาะ PLU ที่ยังไม่มีสูตร'},
         {k:'portion_qty',label:'สูตรนี้ได้กี่ที่',type:'number',req:true,def:1,
           hint:'ถ้าเขียนเป็นถาด 10 ที่ ใส่ 10 ระบบจะหารให้'},
         {k:'method_note',label:'วิธีทำ',type:'textarea',full:true}
       ],
-      onSave:async p=>{ const r=await ins('pos_recipe_hd',p); location.hash='#/pos/'+r.id; }
+      onSave:async p=>{
+        // กัน DRAFT ค้าง: ถ้ามีอยู่แล้วพาไปแก้ใบเดิมแทนการสร้างซ้ำ
+        const existing=await rpc('fn_existing_pos_draft',{p_plu_id:p.plu_id});
+        if(existing){ closeModal(); toast('PLU นี้มีสูตรร่างอยู่แล้ว พาไปแก้ใบเดิม'); location.hash='#/pos/'+existing; return; }
+        const r=await ins('pos_recipe_hd',p); location.hash='#/pos/'+r.id;
+      }
     });
   };
 }
