@@ -1083,11 +1083,15 @@ async function priceForm(itemId, onDone){
   await freshLook(); await allItems(); await allConvs();
   const it=(ITEMS||[]).find(i=>i.id===itemId);
   if(!it){ toast('ไม่พบวัตถุดิบ',true); return; }
-  const cur=await one('v_item_price',{eq:{item_id:itemId}});
+  const bid = BRAND?.id;
+  const cur = bid
+    ? await one('v_item_price_brand',{eq:{item_id:itemId,brand_id:bid}})
+    : await one('v_item_price',{eq:{item_id:itemId}});
   const uoms=uomsFor(itemId);
   const hasPrice = cur && cur.purchase_price!=null;
   openForm({
-    title:(hasPrice?'แก้ราคาซื้อ — ':'ตั้งราคาซื้อ — ')+it.item_name_th,
+    title:(hasPrice?'แก้ราคาซื้อ — ':'ตั้งราคาซื้อ — ')+it.item_name_th
+      +(BRAND?`  ·  ${BRAND.brand_code}`:''),
     note: hasPrice
       ? `ราคาปัจจุบัน <b>${nf(cur.purchase_price,2)} /${esc(cur.purchase_uom||cur.stock_uom)}</b>
          → ต้นทุน <b>${nf(cur.unit_cost,4)} /${esc(cur.stock_uom)}</b>
