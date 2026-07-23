@@ -1239,6 +1239,26 @@ async function lineTable(kind, recipeId, host, onTotals){
   await allItems(); await allConvs();
   let lines = await sel(vw,{eq:{recipe_id:recipeId},order:'line_no'});
 
+  // ── รอบ C: ต้นทุนรายบรรทัดต้องตรงกับแบรนด์ที่เลือก ────────────────────────
+  // view คำนวณด้วยราคากลาง จึงคิดใหม่ต่อแบรนด์ที่นี่
+  // ปริมาณที่แปลงเป็นหน่วยเก็บแล้ว (conv_qty) ไม่ขึ้นกับแบรนด์ ดึงจาก view ได้ตรง ๆ
+  if(BRAND){
+    const uniq=[...new Set(lines.map(l=>l.comp_item_id))];
+    const costMap={};
+    await Promise.all(uniq.map(async iid=>{
+      const {data}=await sb.rpc('fn_item_cost_brand',{p_item_id:iid,p_brand_id:BRAND.id});
+      costMap[iid]=data;
+    }));
+    lines.forEach(l=>{
+      const uc=costMap[l.comp_item_id];
+      l.comp_unit_cost = uc;
+      // conv_qty มาจาก view (คอลัมน์ใหม่) = qty_ap แปลงเป็นหน่วยเก็บแล้ว
+      const q = l.conv_qty;
+      l.line_cost = (l.uom_error || uc==null || q==null) ? null
+                  : Math.round(q*uc*10000)/10000;
+    });
+  }
+
   const rowHtml = l=>{
     const uoms=uomsFor(l.comp_item_id);
     const auto = l.yield_override==null ? l.yield_pct_used : null;
@@ -1263,7 +1283,7 @@ async function lineTable(kind, recipeId, host, onTotals){
       <td class="bar">${epap(l.yield_pct_used)}</td>
       <td class="c"><input type="checkbox" data-f="is_optional" ${l.is_optional?'checked':''} ${canE?'':'disabled'}></td>
       <td class="r num cost-col uc px" title="คลิกเพื่อแก้ราคาซื้อ">${ucCell(l)}</td>
-      <td class="r num strong cost-col lc">${nf(l.line_cost,4)}</td>
+      <td class="r num strong cost-col lc">${l.line_cost==null?'—':nf(l.line_cost,4)}</td>
       <td class="r"><button class="btn sm danger" data-del ${canE?'':'disabled'}>✕</button></td>
     </tr>`;
   };
@@ -1313,9 +1333,19 @@ async function lineTable(kind, recipeId, host, onTotals){
     });
   };
 
+  const applyBrandCost=async l=>{
+    if(!BRAND || !l) return l;
+    const {data:uc}=await sb.rpc('fn_item_cost_brand',{p_item_id:l.comp_item_id,p_brand_id:BRAND.id});
+    l.comp_unit_cost = uc;
+    l.line_cost = (l.uom_error || uc==null || l.conv_qty==null) ? null
+                : Math.round(l.conv_qty*uc*10000)/10000;
+    return l;
+  };
+
   const refreshRow=async tr=>{
-    const l=await one(vw,{eq:{id:+tr.dataset.id}});
+    let l=await one(vw,{eq:{id:+tr.dataset.id}});
     if(!l) return;
+    await applyBrandCost(l);
     tr.dataset.auto = l.yield_override==null ? l.yield_pct_used : tr.dataset.auto;
     tr.dataset.cost = l.line_cost||0;
     tr.dataset.opt  = l.is_optional?1:0;
@@ -1323,7 +1353,7 @@ async function lineTable(kind, recipeId, host, onTotals){
     tr.querySelector('.ap').textContent=nf(l.qty_ap,3);
     tr.querySelector('.bar').innerHTML=epap(l.yield_pct_used);
     tr.querySelector('.uc').innerHTML=ucCell(l);
-    tr.querySelector('.lc').textContent=nf(l.line_cost,4);
+    tr.querySelector('.lc').textContent=l.line_cost==null?'—':nf(l.line_cost,4);
     tr.querySelector('[data-f="yield_override"]').placeholder=Number(l.yield_pct_used).toFixed(2);
     totals();
   };
@@ -1371,6 +1401,7 @@ async function lineTable(kind, recipeId, host, onTotals){
       const row=await ins(table,{recipe_id:recipeId,line_no:n,comp_item_id:it.id,
         qty_ep:1,uom_id:it.stock_uom_id});
       const l=await one(vw,{eq:{id:row.id}});
+      await applyBrandCost(l);
       body.insertAdjacentHTML('beforeend',rowHtml(l));
       const tr=body.lastElementChild; bindRow(tr); totals();
       newInp.value='';
