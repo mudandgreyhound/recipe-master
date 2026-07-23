@@ -708,13 +708,18 @@ const ENT = {
       {k:'is_yield_managed',h:'Yield',c:true,raw:true,
         fmt:v=>v?'<span class="pill ok">คุม</span>':'<span class="pill mute">—</span>'},
       {h:'ราคาซื้อ',r:true,cost:true,cls:'num',raw:true,
-        get:r=>`<span class="pxcell" data-item="${r.id}" title="คลิกเพื่อตั้ง/แก้ราคา">`
+        get:r=>{
+          if(r._not_in_brand)
+            return '<span class="pill mute" title="วัตถุดิบนี้ไม่ได้ผูกกับแบรนด์ที่เลือก">ไม่ใช้ในแบรนด์นี้</span>';
+          return `<span class="pxcell" data-item="${r.id}" title="คลิกเพื่อตั้ง/แก้ราคา">`
           +(r.purchase_price==null
             ? '<span class="pill alert">ยังไม่ตั้ง</span>'
             : `${nf(r.purchase_price,2)}<span class="code">/${esc(r.price_uom||'')}</span>`)
-          +'</span>'},
+          +'</span>';
+        }},
       {k:'unit_cost',h:'ต้นทุน/หน่วยเก็บ',r:true,cost:true,cls:'num',raw:true,
-        fmt:v=>v==null?'<span class="pill alert">ไม่มีราคา</span>':nf(v,4)},
+        get:r=>r._not_in_brand?'<span class="code">—</span>'
+          :(r.unit_cost==null?'<span class="pill alert">ไม่มีราคา</span>':nf(r.unit_cost,4))},
       {k:'is_active',h:'ใช้งาน',c:true,raw:true,
         fmt:v=>v?'<span class="pill ok">ใช้งาน</span>':'<span class="pill mute">ปิด</span>'}
     ],
@@ -818,11 +823,25 @@ const ENT = {
   }
 };
 
+async function loadBrandPrices(rows){
+  if(!BRAND) return;
+  const bp=await sel('v_item_price_brand',{eq:{brand_id:BRAND.id}});
+  const m=Object.fromEntries(bp.map(x=>[x.item_id,x]));
+  rows.forEach(r=>{
+    const p=m[r.id];
+    // ถ้าแบรนด์นี้ไม่ผูกวัตถุดิบ/ไม่มีราคา → ล้างค่ากลางออก ไม่ให้ค้าง
+    r.purchase_price = p ? (p.purchase_price ?? null) : null;
+    r.price_uom      = p ? (p.purchase_uom ?? null)  : null;
+    r.unit_cost      = p ? (p.unit_cost ?? null)     : null;
+    r._not_in_brand  = !p;         // แบรนด์นี้ไม่ได้ใช้วัตถุดิบตัวนี้
+  });
+}
 async function listPage(key, host){
   const e=ENT[key];
   const target = host || $('#view');
   target.innerHTML='<div class="spin">กำลังโหลด…</div>';
   const rows=await sel(e.src,{order:e.order});
+  if(key==='rawmat') await loadBrandPrices(rows);
   const canC=has(e.perm+'.create'), canE=has(e.perm+'.edit'), canD=has(e.perm+'.delete');
   const reload=()=>listPage(key, host);
 
