@@ -206,6 +206,14 @@ label.fl{display:block;font-size:11.5px;color:var(--muted);margin-bottom:5px;fon
 .totalbar .v.alert{color:#F09A91;font-size:13px;font-weight:500}
 .pxcell{cursor:pointer;padding:3px 6px;border-radius:6px;display:inline-block}
 .pxcell:hover{background:var(--gold-soft);box-shadow:inset 0 0 0 1px var(--gold)}
+.brandsw{display:flex;align-items:center;gap:7px;padding-right:14px;margin-right:8px;border-right:1px solid var(--line)}
+.brandsw .bl{font-size:10.5px;color:var(--muted);font-family:var(--f-mono);letter-spacing:.06em}
+.brandsw select{border:1px solid var(--line);border-radius:7px;padding:5px 9px;font-family:inherit;font-size:12.5px;background:var(--gold-soft);color:#7A5C29;font-weight:600;cursor:pointer}
+.brandsw .bone{font-weight:600;color:var(--gold);font-family:var(--f-mono);font-size:13px}
+.brandpick{display:flex;gap:8px;flex-wrap:wrap}
+.bchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:20px;padding:5px 12px;font-size:12.5px;cursor:pointer;font-family:var(--f-mono)}
+.bchip input{width:14px;height:14px;accent-color:var(--gold)}
+.bchip.on{background:var(--gold-soft);border-color:var(--gold);color:#7A5C29;font-weight:600}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -271,6 +279,7 @@ const CONFIG = {
 
 const sb = window.supabase.createClient(CONFIG.url, CONFIG.anon);
 let ME = null, PERMS = [], LOOK = {};
+let MY_BRANDS = [], BRAND = null;   // BRAND = แบรนด์ที่กำลังมองผ่าน
 
 /* ---------- helpers ---------- */
 const $  = (s,r=document)=>r.querySelector(s);
@@ -345,6 +354,12 @@ function fieldHtml(f, val){
     ctl=`<div class="switch"><input type="checkbox" id="${id}" ${val?'checked':''}><span>${esc(f.on||'เปิด')}</span></div>`;
   } else if(f.type==='textarea'){
     ctl=`<textarea class="inp" id="${id}" rows="3">${esc(val??'')}</textarea>`;
+  } else if(f.type==='brandpick'){
+    const chosen=new Set((val||MY_BRANDS.map(b=>b.id)));
+    ctl=`<div class="brandpick" id="${id}">${MY_BRANDS.map(b=>
+      `<label class="bchip ${chosen.has(b.id)?'on':''}">
+        <input type="checkbox" value="${b.id}" ${chosen.has(b.id)?'checked':''}>
+        ${esc(b.brand_code)}</label>`).join('')}</div>`;
   } else {
     const t=f.type==='number'?'text':(f.type||'text');
     ctl=`<input class="inp ${f.mono||f.type==='number'?'mono':''}" id="${id}" type="${t}" value="${esc(val??'')}" ${f.ph?`placeholder="${esc(f.ph)}"`:''}>`;
@@ -360,6 +375,10 @@ function readForm(fields){
     if(f.skip) continue;
     const el=$('#f_'+f.k); if(!el) continue;
     let v;
+    if(f.type==='brandpick'){
+      out[f.k]=[...el.querySelectorAll('input:checked')].map(c=>+c.value);
+      continue;
+    }
     if(f.type==='switch') v=el.checked;
     else v=el.value.trim()===''?null:el.value.trim();
     if(f.type==='number'&&v!=null){
@@ -397,6 +416,8 @@ function openForm({title, fields, row, onSave, note}){
     }catch(e){ toast(pgMsg(e)||e.message, true); }
     finally{ b.disabled=false; b.textContent='บันทึก'; }
   };
+  // chip เปลี่ยนสีตอนติ๊ก
+  $$('.bchip input').forEach(c=>c.onchange=()=>c.closest('.bchip').classList.toggle('on',c.checked));
   const first=$('.modal-b .inp'); if(first) first.focus();
 }
 
@@ -693,6 +714,8 @@ const ENT = {
     ],
     form:()=>[
       {sect:'ข้อมูลหลัก'},
+      {k:'_brands',label:'แบรนด์ที่ใช้วัตถุดิบนี้',type:'brandpick',full:true,
+        hint:'วัตถุดิบจะเห็นได้เฉพาะแบรนด์ที่เลือก'},
       {k:'item_code',label:'รหัสวัตถุดิบ',req:true,mono:true,ph:'NCRF0123',
         hint:'ระบบตัดช่องว่างและแปลงเป็นตัวพิมพ์ใหญ่ให้อัตโนมัติ'},
       {k:'item_type',label:'ประเภท',type:'select',req:true,opts:[
@@ -816,12 +839,27 @@ async function listPage(key, host){
 
   const LOOKUP_ENT=new Set(['uom','wipcat','prep','dep','poscat','brand']);
   const openEditor=async(row)=>{
-    await freshLook();                       // ให้ dropdown เห็นข้อมูลที่เพิ่งเพิ่มจากหน้าอื่น
+    await freshLook();
     const fields=await e.form();
+    let rowData=row;
+    // หน้าวัตถุดิบ: โหลดแบรนด์ที่ผูกไว้มาแสดง
+    if(key==='rawmat' && row){
+      const ib=await sel('item_brand_tb',{eq:{item_id:row.id},select:'brand_id'});
+      rowData={...row,_brands:ib.map(x=>x.brand_id)};
+    }
     openForm({
-      title:(row?'แก้ไข':'เพิ่ม')+e.title, fields, row, note:e.note,
+      title:(row?'แก้ไข':'เพิ่ม')+e.title, fields, row:rowData, note:e.note,
       onSave:async(p)=>{
-        if(row) await upd(e.table,row.id,p); else await ins(e.table,p);
+        const brands = p._brands; delete p._brands;
+        let saved;
+        if(row){ saved=await upd(e.table,row.id,p); }
+        else   { saved=await ins(e.table,p); }
+        // sync item_brand_tb
+        if(key==='rawmat' && brands){
+          await sb.from('item_brand_tb').delete().eq('item_id',saved.id);
+          if(brands.length) await sb.from('item_brand_tb')
+            .insert(brands.map(bid=>({item_id:saved.id,brand_id:bid})));
+        }
         if(LOOKUP_ENT.has(key)) await loadLookups();
         if(key==='rawmat') ITEMS=null;
         if(key==='conv')   CONVS=null;
@@ -1061,6 +1099,10 @@ async function priceForm(itemId, onDone){
 async function pgWip(){
   view('<div class="spin">กำลังโหลด…</div>');
   const rows=await sel('v_wip_recipe_list',{order:'item_code'});
+  if(BRAND) await Promise.all(rows.map(async r=>{
+    const {data:c}=await sb.rpc('fn_item_cost_brand',{p_item_id:r.item_id,p_brand_id:BRAND.id});
+    r._bcost=c;
+  }));
   view(`<div class="card">
     <div class="filterbar">
       <input type="text" id="q" placeholder="ค้นหารหัส / ชื่อ WIP" style="width:230px">
@@ -1075,7 +1117,8 @@ async function pgWip(){
       {h:'เข้าหม้อ',r:true,cls:'num',get:r=>`${nf(r.batch_input_qty,3)} ${r.batch_uom||''}`},
       {h:'ได้ผลผลิต',r:true,cls:'num',get:r=>`${nf(r.batch_output_qty,3)} ${r.batch_uom||''}`},
       {k:'cook_yield_pct',h:'Cook Yield',r:true,raw:true,fmt:v=>v==null?'—':yPill(v)},
-      {k:'unit_cost',h:'ต้นทุน/หน่วย',r:true,cost:true,cls:'num',fmt:v=>nf(v,4)},
+      {h:'ต้นทุน/หน่วย',r:true,cost:true,cls:'num',get:r=>{
+        const c=BRAND? r._bcost : r.unit_cost; return c==null?'—':nf(c,4);}},
       {k:'used_in_plu',h:'ใช้ใน PLU',r:true,cls:'num'},
       {k:'status',h:'สถานะ',c:true,raw:true,fmt:statusPill},
       {k:'version',h:'Ver',c:true,cls:'num'}
@@ -1426,7 +1469,11 @@ async function pgPosDetail(id){
   if(!hd){ view('<div class="empty"><div class="big">ไม่พบสูตรนี้</div></div>'); return; }
   const plu=await one('v_pos_recipe_list',{eq:{plu_id:hd.plu_id}});
   const canE=has('recipe.pos.edit'), canA=has('recipe.pos.approve');
-  const price=Number(plu?.sell_price||0);
+  let price=Number(plu?.sell_price||0);
+  if(BRAND){
+    const {data:bp}=await sb.rpc('fn_plu_price_brand',{p_plu_id:hd.plu_id,p_brand_id:BRAND.id});
+    if(bp!=null) price=Number(bp);
+  }
   const net = plu?.vat_type===0 ? price/1.07 : price;
 
   view(`
@@ -1434,6 +1481,7 @@ async function pgPosDetail(id){
     <button class="btn sm" onclick="location.hash='#/pos'">← กลับรายการ</button>
     <div class="grow"></div>
     <span class="code" id="saveState"></span>
+    <button class="btn sm" id="brandPrice" ${canE?'':'disabled'}>ราคาต่อแบรนด์</button>
     <button class="btn sm" id="act" ${canA&&hd.status!=='ACTIVE'?'':'disabled'}>อนุมัติใช้งาน</button>
   </div>
 
@@ -1497,6 +1545,29 @@ async function pgPosDetail(id){
       toast('อนุมัติใช้งานแล้ว'); pgPosDetail(id); }
     catch(e){ toast(pgMsg(e),true); }
   };
+
+  $('#brandPrice').onclick=async()=>{
+    const pb=await sel('pos_plu_brand_tb',{eq:{plu_id:hd.plu_id},select:'brand_id,price_override'});
+    const byBrand=Object.fromEntries(pb.map(x=>[x.brand_id,x.price_override]));
+    openForm({
+      title:'ราคาขายแยกตามแบรนด์',
+      note:`ราคากลาง <b>${nf(plu?.sell_price)}</b> · เว้นว่างช่องไหน = ใช้ราคากลาง`,
+      fields:MY_BRANDS.map(b=>({k:'p_'+b.id,label:`${b.brand_code} — ${b.brand_name}`,
+        type:'number',ph:String(plu?.sell_price||0)})),
+      row:Object.fromEntries(MY_BRANDS.map(b=>['p_'+b.id,byBrand[b.id] ?? ''])),
+      onSave:async p=>{
+        for(const b of MY_BRANDS){
+          const v=p['p_'+b.id];
+          const exists=pb.find(x=>x.brand_id===b.id);
+          if(exists) await sb.from('pos_plu_brand_tb').update({price_override:v})
+            .eq('plu_id',hd.plu_id).eq('brand_id',b.id);
+          else if(v!=null) await sb.from('pos_plu_brand_tb')
+            .insert({plu_id:hd.plu_id,brand_id:b.id,price_override:v});
+        }
+        pgPosDetail(id);
+      }
+    });
+  };
 }
 
 
@@ -1504,6 +1575,15 @@ async function pgPosDetail(id){
 async function pgPos(){
   view('<div class="spin">กำลังโหลด…</div>');
   const rows=await sel('v_pos_recipe_list',{order:'plu_code'});
+  // คำนวณต้นทุน/ราคา/FC ในมุมแบรนด์ที่เลือก
+  if(BRAND) await Promise.all(rows.map(async r=>{
+    if(r.recipe_id){
+      const {data:c}=await sb.rpc('fn_plu_cost_brand',{p_plu_id:r.plu_id,p_brand_id:BRAND.id});
+      r._bcost=c;
+    }
+    const {data:p}=await sb.rpc('fn_plu_price_brand',{p_plu_id:r.plu_id,p_brand_id:BRAND.id});
+    r._bprice=p;
+  }));
   view(`<div class="card">
     <div class="filterbar">
       <input type="text" id="q" placeholder="ค้นหา PLU / ชื่อเมนู" style="width:230px">
@@ -1520,12 +1600,17 @@ async function pgPos(){
       {k:'plu_name_th',h:'ชื่อเมนู',cls:'strong'},
       {h:'หมวด',get:r=>[r.dep_name,r.cat_name].filter(Boolean).join(' › ')},
       {h:'แบรนด์',raw:true,get:r=>(r.brands||[]).map(b=>`<span class="pill mute mono">${esc(b)}</span>`).join(' ')||'—'},
-      {k:'sell_price',h:'ราคาขาย',r:true,cost:true,cls:'num',fmt:v=>nf(v)},
-      {k:'food_cost',h:'ต้นทุน',r:true,cost:true,cls:'num',fmt:v=>nf(v,4)},
+      {h:'ราคาขาย',r:true,cost:true,cls:'num',get:r=>nf(r._bprice ?? r.sell_price)},
+      {h:'ต้นทุน',r:true,cost:true,cls:'num',get:r=>{
+        const c = BRAND? r._bcost : r.food_cost;
+        return c==null?'—':nf(c,4);
+      }},
       {h:'FC%',r:true,cost:true,raw:true,get:r=>{
-        if(r.food_cost==null||!r.sell_price) return '—';
-        const net=r.vat_type===0? r.sell_price/1.07 : r.sell_price;
-        return fcPill(r.food_cost/net*100);
+        const c = BRAND? r._bcost : r.food_cost;
+        const price = r._bprice ?? r.sell_price;
+        if(c==null||!price) return '—';
+        const net=r.vat_type===0? price/1.07 : price;
+        return fcPill(c/net*100);
       }},
       {k:'status',h:'สถานะ',c:true,raw:true,fmt:statusPill},
       {k:'updated_at',h:'แก้ล่าสุด',cls:'code',fmt:dth}
@@ -1698,12 +1783,23 @@ async function pgUsers(){
 
   $$('#view [data-ed]').forEach(b=>b.onclick=async()=>{
     const row=await one('app_user_tb',{eq:{id:b.dataset.ed}});
-    openForm({title:'แก้ผู้ใช้',row,fields:[
-      {k:'full_name',label:'ชื่อ-นามสกุล',req:true},
-      {k:'nickname',label:'ชื่อเล่น'},
-      {k:'job_title',label:'ตำแหน่ง'},
-      {k:'role_id',label:'สิทธิ์',type:'select',req:true,numeric:true,opts:LOOK.roleOpt,full:true}
-    ],onSave:async p=>{ await upd('app_user_tb',row.id,p); pgUsers(); }});
+    const ub=await sel('user_brand_tb',{eq:{user_id:row.id},select:'brand_id'});
+    openForm({title:'แก้ผู้ใช้',row:{...row,_brands:ub.map(x=>x.brand_id)},
+      note:'แบรนด์ที่เลือก = ผู้ใช้คนนี้เห็นและแก้ได้เฉพาะแบรนด์นั้น (ADMIN เห็นทุกแบรนด์เสมอ)',
+      fields:[
+        {k:'full_name',label:'ชื่อ-นามสกุล',req:true},
+        {k:'nickname',label:'ชื่อเล่น'},
+        {k:'job_title',label:'ตำแหน่ง'},
+        {k:'role_id',label:'สิทธิ์',type:'select',req:true,numeric:true,opts:LOOK.roleOpt,full:true},
+        {k:'_brands',label:'แบรนด์ที่ดูแล',type:'brandpick',full:true}
+      ],onSave:async p=>{
+        const brands=p._brands; delete p._brands;
+        await upd('app_user_tb',row.id,p);
+        await sb.from('user_brand_tb').delete().eq('user_id',row.id);
+        if(brands&&brands.length) await sb.from('user_brand_tb')
+          .insert(brands.map(bid=>({user_id:row.id,brand_id:bid})));
+        pgUsers();
+      }});
   });
 
   $$('#view [data-tg]').forEach(b=>b.onclick=async()=>{
@@ -1889,11 +1985,39 @@ async function boot(){
   PERMS=(pm||[]).map(r=>typeof r==='string'?r:r.perm_code);
   ME=prof;
 
+  // แบรนด์ที่ user คนนี้เห็นได้
+  const {data:mb}=await sb.rpc('fn_my_brands');
+  const myIds=(mb||[]).map(r=>typeof r==='number'?r:r.fn_my_brands ?? r);
+  const {data:allBrands}=await sb.from('brand_tb').select('id,brand_code,brand_name').eq('is_active',true).order('brand_code');
+  MY_BRANDS=(allBrands||[]).filter(b=>myIds.includes(b.id));
+  if(!MY_BRANDS.length) MY_BRANDS=allBrands||[];       // ADMIN เห็นหมด
+  BRAND = MY_BRANDS[0] || null;
+  const saved = localStorage.getItem('recipe_brand');   // จำแบรนด์ล่าสุด
+  if(saved){ const f=MY_BRANDS.find(b=>String(b.id)===saved); if(f) BRAND=f; }
+
   const nm=prof.nickname||prof.full_name||prof.email;
   $('#uname').textContent=nm;
   $('#urole').textContent=prof.role_tb?.role_name||'';
   $('#avatar').textContent=nm.slice(0,2);
   $('#btnOut').onclick=async()=>{ await sb.auth.signOut(); location.reload(); };
+
+  // ตัวสลับแบรนด์
+  if(BRAND){
+    const wrap=document.createElement('div');
+    wrap.className='brandsw';
+    wrap.innerHTML = MY_BRANDS.length>1
+      ? `<span class="bl">แบรนด์</span>
+         <select id="brandSel">${MY_BRANDS.map(b=>
+           `<option value="${b.id}" ${b.id===BRAND.id?'selected':''}>${esc(b.brand_code)} — ${esc(b.brand_name)}</option>`).join('')}</select>`
+      : `<span class="bl">แบรนด์</span><span class="bone">${esc(BRAND.brand_code)}</span>`;
+    $('.whoami').insertBefore(wrap, $('.whoami').firstChild);
+    const sel=$('#brandSel');
+    if(sel) sel.onchange=()=>{
+      BRAND=MY_BRANDS.find(b=>String(b.id)===sel.value);
+      localStorage.setItem('recipe_brand', BRAND.id);
+      route();   // โหลดหน้าปัจจุบันใหม่ในมุมแบรนด์ที่เลือก
+    };
+  }
 
   await loadLookups();
   applyChrome();
