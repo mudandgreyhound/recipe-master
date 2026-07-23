@@ -536,7 +536,13 @@ async function itemOptions(types){
 /* ---------- dashboard ---------- */
 async function pgDashboard(){
   view('<div class="spin">กำลังคำนวณ…</div>');
-  const [st] = await sel('v_dashboard_stats');
+  let st;
+  if(BRAND){
+    const {data}=await sb.rpc('fn_dashboard_brand',{p_brand_id:BRAND.id});
+    st=data&&data[0];
+  }else{
+    [st]=await sel('v_dashboard_stats');
+  }
   const fc   = await sel('v_fc_distribution',{order:'bucket'});
   const top  = await sel('v_plu_cost',{order:'food_cost_pct',asc:false,limit:8});
   const wip  = await sel('v_wip_recipe_list',{order:'used_in_plu',asc:false,limit:6});
@@ -1085,10 +1091,18 @@ async function priceForm(itemId, onDone){
     ],
     onSave:async p=>{
       ITEMS=null;
-      const unit=await rpc('fn_set_item_price',{
-        p_item_id:itemId, p_purchase_price:p.purchase_price,
-        p_purchase_uom_id:p.purchase_uom_id, p_eff_from:p.eff_from,
-        p_source:p.cost_source||'MANUAL'});
+      let unit;
+      if(bid){
+        unit=await rpc('fn_set_item_price_brand',{
+          p_item_id:itemId, p_brand_id:bid, p_purchase_price:p.purchase_price,
+          p_purchase_uom_id:p.purchase_uom_id, p_eff_from:p.eff_from,
+          p_source:p.cost_source||'MANUAL'});
+      }else{
+        unit=await rpc('fn_set_item_price',{
+          p_item_id:itemId, p_purchase_price:p.purchase_price,
+          p_purchase_uom_id:p.purchase_uom_id, p_eff_from:p.eff_from,
+          p_source:p.cost_source||'MANUAL'});
+      }
       toast('ต้นทุนต่อหน่วยเก็บ = '+nf(unit,4));
       if(onDone) onDone();
     }
@@ -1146,6 +1160,7 @@ async function pgWip(){
         {k:'method_note',label:'วิธีทำ',type:'textarea',full:true}
       ],
       onSave:async(p)=>{
+        if(BRAND) p.brand_id=BRAND.id;
         const r=await ins('wip_recipe_hd',p);
         location.hash='#/wip/'+r.id;
       }
@@ -1367,6 +1382,8 @@ async function pgWipDetail(id){
       <div class="kv" style="min-width:200px"><span class="k">ชื่อ</span>
         <span class="v">${esc(hd.item_name_th)}</span></div>
       <div class="kv"><span class="k">สถานะ</span><span class="v">${statusPill(hd.status)}</span></div>
+      ${raw.brand_id?`<div class="kv"><span class="k">แบรนด์</span>
+        <span class="v"><span class="pill gold mono">${esc((MY_BRANDS.find(b=>b.id===raw.brand_id)||{}).brand_code||'—')}</span></span></div>`:''}
 
       <div class="kv"><span class="k">น้ำหนักเข้าหม้อ</span>
         <input class="inp mono" id="hIn" value="${raw.batch_input_qty ?? ''}"
@@ -1678,6 +1695,7 @@ async function pgPos(){
         // กัน DRAFT ค้าง: ถ้ามีอยู่แล้วพาไปแก้ใบเดิมแทนการสร้างซ้ำ
         const existing=await rpc('fn_existing_pos_draft',{p_plu_id:p.plu_id});
         if(existing){ closeModal(); toast('PLU นี้มีสูตรร่างอยู่แล้ว พาไปแก้ใบเดิม'); location.hash='#/pos/'+existing; return; }
+        if(BRAND) p.brand_id=BRAND.id;
         const r=await ins('pos_recipe_hd',p); location.hash='#/pos/'+r.id;
       }
     });
