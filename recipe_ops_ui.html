@@ -648,7 +648,7 @@ async function pgDashboard(){
 /* ---------- generic master list ---------- */
 const ENT = {
   uom:{
-    title:'หน่วยนับ', perm:'master.unit', table:'uom_tb', src:'v_uom_list', order:'uom_code',
+    title:'หน่วยนับ', editPerm:'convfact.edit', perm:'master.unit', table:'uom_tb', src:'v_uom_list', order:'uom_code',
     empty:['ยังไม่มีหน่วยนับ','กด “เพิ่มหน่วย” เพื่อเริ่ม เช่น KG, G, ML'],
     cols:[
       {k:'uom_code',h:'รหัส',cls:'code strong'},
@@ -676,7 +676,7 @@ const ENT = {
   },
 
   conv:{
-    title:'ConvFact ต่อวัตถุดิบ', perm:'master.unit', table:'unit_conv_tb', src:'v_conv_list', order:'item_label',
+    title:'ConvFact ต่อวัตถุดิบ', editPerm:'convfact.edit', perm:'master.unit', table:'unit_conv_tb', src:'v_conv_list', order:'item_label',
     empty:['ยังไม่มี ConvFact','เพิ่มเมื่อมีวัตถุดิบที่ต้องแปลงข้ามมิติ เช่น 1 มะนาว = 20 ML'],
     cols:[
       {k:'item_label',h:'วัตถุดิบ',cls:'strong'},
@@ -756,7 +756,7 @@ const ENT = {
   },
 
   prep:{
-    title:'วิธีเตรียมวัตถุดิบ', perm:'master.yield', table:'prep_code_tb', src:'prep_code_tb', order:'prep_code',
+    title:'วิธีเตรียมวัตถุดิบ', editPerm:'reference.edit', perm:'master.yield', table:'prep_code_tb', src:'prep_code_tb', order:'prep_code',
     empty:['ยังไม่มีวิธีเตรียม','เช่น TRIM ตัดแต่ง, PEEL ปอกเปลือก, BOIL ต้ม'],
     cols:[
       {k:'prep_code',h:'รหัส',cls:'code strong'},
@@ -774,7 +774,7 @@ const ENT = {
   },
 
   wipcat:{
-    title:'หมวดวัตถุดิบ / WIP', perm:'master.item', table:'wip_cat_tb', src:'wip_cat_tb', order:'cat_code',
+    title:'หมวดวัตถุดิบ / WIP', editPerm:'reference.edit', perm:'master.item', table:'wip_cat_tb', src:'wip_cat_tb', order:'cat_code',
     empty:['ยังไม่มีหมวด','เช่น RM01 เนื้อสัตว์, WIP01 ซอส'],
     cols:[
       {k:'cat_code',h:'รหัส',cls:'code strong'},
@@ -792,7 +792,7 @@ const ENT = {
   },
 
   dep:{
-    title:'Department (POS)', perm:'recipe.pos', table:'pos_dep_tb', src:'pos_dep_tb', order:'dep_code',
+    title:'Department (POS)', editPerm:'reference.edit', perm:'recipe.pos', table:'pos_dep_tb', src:'pos_dep_tb', order:'dep_code',
     empty:['ยังไม่มี Department','เช่น D01 อาหารจานเดียว'],
     cols:[{k:'dep_code',h:'รหัส',cls:'code strong'},{k:'dep_name_th',h:'ชื่อ'},
       {k:'sort_order',h:'ลำดับ',c:true,cls:'num'}],
@@ -803,7 +803,7 @@ const ENT = {
   },
 
   poscat:{
-    title:'Category (POS)', perm:'recipe.pos', table:'pos_cat_tb', src:'pos_cat_tb', order:'cat_code',
+    title:'Category (POS)', editPerm:'reference.edit', perm:'recipe.pos', table:'pos_cat_tb', src:'pos_cat_tb', order:'cat_code',
     empty:['ยังไม่มี Category','ต้องมี Department ก่อน'],
     cols:[{k:'cat_code',h:'รหัส',cls:'code strong'},{k:'cat_name_th',h:'ชื่อ'},
       {k:'dep_id',h:'อยู่ใน Department',get:r=>(LOOK.dep.find(d=>d.id===r.dep_id)||{}).dep_name_th}],
@@ -814,7 +814,7 @@ const ENT = {
   },
 
   brand:{
-    title:'แบรนด์', perm:'recipe.pos', table:'brand_tb', src:'brand_tb', order:'brand_code',
+    title:'แบรนด์', editPerm:'reference.edit', perm:'recipe.pos', table:'brand_tb', src:'brand_tb', order:'brand_code',
     empty:['ยังไม่มีแบรนด์','เช่น GH Greyhound Cafe, AH Another Hound'],
     cols:[{k:'brand_code',h:'รหัส',cls:'code strong'},{k:'brand_name',h:'ชื่อแบรนด์'}],
     form:()=>[
@@ -842,7 +842,10 @@ async function listPage(key, host){
   target.innerHTML='<div class="spin">กำลังโหลด…</div>';
   const rows=await sel(e.src,{order:e.order});
   if(key==='rawmat') await loadBrandPrices(rows);
-  const canC=has(e.perm+'.create'), canE=has(e.perm+'.edit'), canD=has(e.perm+'.delete');
+  const ep = e.editPerm;   // ถ้ากำหนด editPerm จะใช้ตัวนั้นคุมทั้ง create/edit/delete
+  const canC = ep ? has(ep) : has(e.perm+'.create');
+  const canE = ep ? has(ep) : has(e.perm+'.edit');
+  const canD = ep ? has(ep) : has(e.perm+'.delete');
   const reload=()=>listPage(key, host);
 
   target.innerHTML=`
@@ -1843,9 +1846,15 @@ async function pgUsers(){
       {k:'nickname',label:'ชื่อเล่น'},
       {k:'job_title',label:'ตำแหน่ง',ph:'Cost Controller'},
       {k:'role_code',label:'สิทธิ์การใช้งาน',type:'select',req:true,full:true,
-        opts:LOOK.role.map(r=>({v:r.role_code,t:`${r.role_code} — ${r.role_name}`})),def:'VIEWER'}
+        opts:LOOK.role.map(r=>({v:r.role_code,t:`${r.role_code} — ${r.role_name}`})),def:'VIEWER'},
+      {k:'_brands',label:'แบรนด์ที่ดูแล',type:'brandpick',full:true,
+        hint:'ADMIN เห็นทุกแบรนด์เสมอ ไม่ต้องเลือก'}
     ],
     onSave:async p=>{
+      const brands=p._brands; delete p._brands;
+      // ส่งรหัสแบรนด์ให้ Edge Function ผูก user_brand ให้เลย
+      if(brands&&brands.length)
+        p.brand_codes=MY_BRANDS.filter(b=>brands.includes(b.id)).map(b=>b.brand_code);
       const {data,error}=await sb.functions.invoke('create-user',{body:p});
       if(error) throw new Error('เรียก Edge Function ไม่สำเร็จ — ตรวจว่า deploy แล้วหรือยัง');
       if(data?.error) throw new Error(data.error);
