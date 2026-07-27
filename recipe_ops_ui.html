@@ -277,7 +277,10 @@ const CONFIG = {
   anon: 'sb_publishable_jz5v8u_LAjpMpD47yAPFHg_qmULqX_l'
 };
 
-const sb = window.supabase.createClient(CONFIG.url, CONFIG.anon);
+const _initialHash = location.hash;   // เก็บไว้ก่อน supabase-js ลบ token ออกจาก URL
+const sb = window.supabase.createClient(CONFIG.url, CONFIG.anon, {
+  auth: { detectSessionInUrl: true, flowType: 'implicit', persistSession: true }
+});
 let ME = null, PERMS = [], LOOK = {};
 let MY_BRANDS = [], BRAND = null;   // BRAND = แบรนด์ที่กำลังมองผ่าน
 
@@ -2039,6 +2042,40 @@ function loginScreen(msg){
   $('#liPw').onkeydown=e=>{ if(e.key==='Enter') doLogin(); };
 }
 
+/* หน้าตั้ง/รีเซ็ตรหัสผ่าน — เปิดเมื่อ user มาจากลิงก์ในอีเมล */
+function setPasswordScreen(title){
+  document.body.innerHTML=`<div style="position:fixed;inset:0;background:#232A2F;display:grid;place-items:center">
+    <div style="background:#fff;border-radius:12px;width:380px;padding:30px;box-shadow:0 24px 60px rgba(0,0,0,.35)">
+      <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:.18em;color:#B48C50">GREYHOUND GROUP</div>
+      <h2 style="margin:6px 0 4px;font-size:19px;font-family:'IBM Plex Sans Thai',sans-serif">${esc(title)}</h2>
+      <div class="hint" style="margin-bottom:18px">ตั้งรหัสผ่านของคุณเพื่อเข้าใช้งานระบบ</div>
+      <label class="fl">รหัสผ่านใหม่</label>
+      <input class="inp" id="pw1" type="password" autocomplete="new-password" placeholder="อย่างน้อย 8 ตัว">
+      <div style="height:12px"></div>
+      <label class="fl">พิมพ์รหัสผ่านอีกครั้ง</label>
+      <input class="inp" id="pw2" type="password" autocomplete="new-password">
+      <div id="pwErr" style="color:#B4453C;font-size:12px;margin-top:10px;min-height:20px"></div>
+      <button class="btn gold" id="pwBtn" style="width:100%;justify-content:center;margin-top:6px">บันทึกรหัสผ่าน</button>
+    </div></div>`;
+  const save=async()=>{
+    const p1=$('#pw1').value, p2=$('#pw2').value;
+    const err=$('#pwErr');
+    if(p1.length<8){ err.textContent='รหัสผ่านต้องยาวอย่างน้อย 8 ตัว'; return; }
+    if(p1!==p2){ err.textContent='รหัสผ่านสองช่องไม่ตรงกัน'; return; }
+    const b=$('#pwBtn'); b.disabled=true; b.textContent='กำลังบันทึก…';
+    const {error}=await sb.auth.updateUser({password:p1});
+    if(error){ err.textContent='บันทึกไม่สำเร็จ: '+error.message;
+      b.disabled=false; b.textContent='บันทึกรหัสผ่าน'; return; }
+    // ล้าง token ออกจาก URL แล้วเข้าระบบตามปกติ
+    history.replaceState(null,'',location.pathname);
+    b.textContent='สำเร็จ — กำลังเข้าระบบ…';
+    setTimeout(()=>location.replace(location.pathname), 800);
+  };
+  $('#pwBtn').onclick=save;
+  $('#pw2').onkeydown=e=>{ if(e.key==='Enter') save(); };
+  $('#pw1').focus();
+}
+
 async function boot(){
   $('#today').textContent=dth(today());
 
@@ -2048,6 +2085,25 @@ async function boot(){
       หาได้ที่ Supabase Dashboard › Project Settings › API Keys › anon / publishable</div>`);
     return;
   }
+
+  // ── มาจากลิงก์ตั้ง/รีเซ็ตรหัสผ่านในอีเมล ─────────────────────────────────
+  // Supabase ใส่ token มาใน #access_token=...&type=recovery (หรือ invite)
+  const hash = new URLSearchParams(_initialHash.slice(1));
+  const htype = hash.get('type');
+  if(hash.get('error_code')==='otp_expired' || hash.get('error')){
+    loginScreen('ลิงก์ตั้งรหัสหมดอายุหรือถูกใช้ไปแล้ว — ให้ผู้ดูแลส่งลิงก์ใหม่ แล้วกดภายใน 1 ชั่วโมง');
+    history.replaceState(null,'',location.pathname);
+    return;
+  }
+  if(htype==='recovery' || htype==='invite' || htype==='signup'){
+    // supabase-js จะตั้ง session จาก token ให้อัตโนมัติ → เปิดหน้าตั้งรหัสใหม่
+    setPasswordScreen(htype==='recovery'?'ตั้งรหัสผ่านใหม่':'ตั้งรหัสผ่านครั้งแรก');
+    return;
+  }
+  // เผื่อ event มาช้า
+  sb.auth.onAuthStateChange((ev)=>{
+    if(ev==='PASSWORD_RECOVERY') setPasswordScreen('ตั้งรหัสผ่านใหม่');
+  });
 
   const {data:{session}}=await sb.auth.getSession();
   if(!session){ loginScreen(); return; }
